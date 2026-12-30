@@ -1,6 +1,6 @@
 [extend]
 useDefault = true
 
-[[allowlists]]
+[allowlist]
 description = "Audience tag of the Cloudflare Access application: a public identifier, not a secret"
 regexes = ['''0e0c8d57a8a7d3859e0295b308026ecb74673c19ac905e21a644c7769ffe5b43''']
