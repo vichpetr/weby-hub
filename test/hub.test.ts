@@ -113,6 +113,15 @@ describe('sources', () => {
     expect((await receiveReport(env, report(token), T0 + MIN)).status).toBe(200);
     expect(one('SELECT closed_at FROM incidents').closed_at).toBeTruthy();
   });
+  it('does not open an incident for a site that is not watched', async () => {
+    const token = await createReportSource(env, 'Záloha', 'auta', 60, T0);
+    db.raw.exec("UPDATE sites SET active = 0 WHERE id = 'auta'");
+    expect((await receiveReport(env, report(token, '{"status":"fail"}'), T0)).status).toBe(200);
+    expect(all('SELECT * FROM incidents')).toHaveLength(0);
+    db.raw.exec("UPDATE sites SET active = 1 WHERE id = 'auta'");
+    await receiveReport(env, report(token, '{"status":"fail"}'), T0 + MIN);
+    expect(all('SELECT * FROM incidents')).toHaveLength(1);
+  });
   it('notices silence and its end', async () => {
     db.raw.exec("DELETE FROM sources WHERE kind <> 'report'");
     const token = await createReportSource(env, 'Záloha', 'auta', 60, T0);
@@ -302,7 +311,7 @@ describe('pages and cron', () => {
   });
   it('health turns red when the cron stops', async () => {
     const health = async () => (await web.request('https://weby.petrvich.work/healthz', {}, env)).status;
-    expect(await health()).toBe(200);
+    expect(await health()).toBe(503);
     mockFetch(() => Response.json({}));
     await tick(env, Date.now());
     expect(await health()).toBe(200);

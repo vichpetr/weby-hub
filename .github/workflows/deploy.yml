@@ -47,7 +47,7 @@ jobs:
       - name: Smoke test
         run: |
           for i in 1 2 3 4 5; do
-            body=$(curl -fsS "$APP_URL/healthz") && echo "$body" | grep -q '"ok":true' && { echo "$body"; exit 0; }
+            body=$(curl -sS "$APP_URL/healthz") && echo "$body" | grep -q '"db":true' && { echo "$body"; exit 0; }
             sleep 5
           done
           echo "Smoke test selhal"; exit 1

@@ -172,8 +172,8 @@ web.use(async (c, next) => {
 web.get('/healthz', async (c) => {
   const row = await c.env.DB.prepare(`SELECT value FROM meta WHERE key = 'last_tick'`).first<{ value: string }>();
   const running = !!row && Date.now() - Date.parse(row.value) < STALE_TICK_MS;
-  // A fresh deployment has no run yet. The deploy smoke test needs only the app and the database.
-  return c.json({ ok: running || !row, last_tick: row?.value ?? null }, running || !row ? 200 : 503);
+  // "db" is for the deploy smoke test, which runs before the first tick of a new deployment.
+  return c.json({ ok: running, db: true, last_tick: row?.value ?? null }, running ? 200 : 503);
 });
 
 web.post('/api/report', (c) => receiveReport(c.env, c.req.raw, Date.now()));

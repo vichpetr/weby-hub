@@ -17,7 +17,7 @@ Do sledovaných webů hub nic nezapisuje a nepřidává žádný skript.
 
 ## Limity
 
-- Hub běží na Cloudflare, stejně jako většina sledovaných webů. Velký výpadek Cloudflare proto nenahlásí. `/healthz` vrací 503, když cron 20 minut neběžel; má ho hlídat něco mimo Cloudflare.
+- Hub běží na Cloudflare, stejně jako většina sledovaných webů. Velký výpadek Cloudflare proto nenahlásí. `/healthz` vrací 503, když cron 20 minut neběžel nebo se ještě nerozběhl; má ho hlídat něco mimo Cloudflare.
 - Roboti se poznávají podle user agentu, který jde podvrhnout. Návštěvy měří Cloudflare včetně robotů.
 - Návštěva z AI asistentů bez hlavičky Referer se počítá jako „Přímo nebo neznámo“.
 

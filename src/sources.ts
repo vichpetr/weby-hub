@@ -50,9 +50,9 @@ export async function receiveReport(env: Env, request: Request, now: number): Pr
   const reply = (status: number, body: object) => Response.json(body, { status });
   const token = /^Bearer (whb_[A-Za-z0-9_-]{20,64})$/.exec(request.headers.get('authorization') ?? '')?.[1];
   if (!token) return reply(401, { error: 'missing or malformed token' });
-  const source = await env.DB.prepare('SELECT id, site_id, name FROM sources WHERE token_hash = ?')
+  const source = await env.DB.prepare(`SELECT s.id, s.site_id, s.name, COALESCE(w.active, 1) AS active FROM sources s LEFT JOIN sites w ON w.id = s.site_id WHERE s.token_hash = ?`)
     .bind(await sha256(token))
-    .first<{ id: string; site_id: string | null; name: string }>();
+    .first<{ id: string; site_id: string | null; name: string; active: number }>();
   if (!source) return reply(401, { error: 'unknown token' });
   if (Number(request.headers.get('content-length') ?? 0) > 4096) return reply(413, { error: 'body too large' });
   const text = await request.text();
@@ -72,6 +72,8 @@ export async function receiveReport(env: Env, request: Request, now: number): Pr
   const message = typeof body.message === 'string' ? body.message.slice(0, 500) : null;
   await env.DB.prepare('UPDATE sources SET last_ok_at = ?, status = ?, message = ? WHERE id = ?').bind(iso(now), status, message, source.id).run();
   const key = `report:${source.id}`;
+  // A site that is not watched must not send e-mails, but its reports are still recorded.
+  if (status === 'fail' && !source.active) return reply(200, { ok: true });
   if (status === 'fail') await openIncident(env, { key, siteId: source.site_id, kind: 'report', title: `${source.name} hlásí chybu`, detail: message }, now);
   else await closeIncident(env, key, now);
   return reply(200, { ok: true });
