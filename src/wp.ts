@@ -1,0 +1,277 @@
+import type { Env } from './env';
+import { closeIncident, openIncident } from './incidents';
+import { decrypt, encrypt, errorText, iso, randomId } from './util';
+
+/** Read-only tools of the WP Audit Reader plugin, in the order of one audit. */
+const TOOLS: { name: string; batch?: number }[] = [
+  { name: 'self-check' },
+  { name: 'environment' },
+  { name: 'plugins-themes', batch: 10 },
+  { name: 'core-integrity', batch: 1000 },
+  { name: 'plugin-integrity', batch: 3 },
+  { name: 'suspicious-files', batch: 500 },
+  { name: 'content-scan', batch: 200 },
+  { name: 'users-access', batch: 200 },
+  { name: 'configuration' },
+  { name: 'cron' },
+  { name: 'database' },
+  { name: 'debug-log' },
+];
+const EVERY_MS = 24 * 3600_000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const MAX_FAILS = 3;
+const MAX_PAGES = 200;
+
+interface Finding {
+  finding_key: string;
+  severity_hint: string;
+  title: string;
+  evidence: string;
+  path?: string;
+  id?: string;
+}
+
+interface Envelope {
+  site: { plugin_version: string; wp_version: string };
+  data: any;
+  findings: Finding[];
+  truncated: boolean;
+  next_cursor: string | null;
+}
+
+interface Connection {
+  site_id: string;
+  site_name: string;
+  base_url: string;
+  login: string;
+  password_enc: string;
+  run_id: string | null;
+  tool_index: number;
+  cursor: string | null;
+  page: number;
+  tool_complete: number;
+  fails: number;
+  skipped: string;
+}
+
+class WpError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
+const HINTS: Record<string, string> = {
+  rest_no_route: 'Plugin není nainstalovaný, nebo nemá zapnutou volbu „Also offer the tools as read-only REST routes“.',
+  audit_reader_disabled: 'Přístup je v pluginu vypnutý (Nástroje → Audit Reader → Enable access).',
+  audit_reader_forbidden: 'Uživatel nemá roli audit_reader.',
+  audit_reader_unauthenticated: 'WordPress nepřijal jméno a heslo aplikace.',
+  incorrect_password: 'WordPress nepřijal heslo aplikace.',
+  invalid_username: 'Uživatel ve WordPressu neexistuje.',
+  rest_disabled: 'Web blokuje REST API pro nepřihlášené a heslo aplikace nepřijal.',
+  audit_reader_rate_limited: 'Plugin omezil počet dotazů.',
+};
+
+/** An https origin with an optional path of a WordPress in a subfolder, without a trailing slash. */
+export function normalizeBase(input: string): string {
+  const u = new URL(input);
+  if (u.protocol !== 'https:' || u.username || u.password) throw new Error('Adresa WordPressu musí začínat https://');
+  return (u.origin + u.pathname).replace(/\/+$/, '');
+}
+
+export async function callTool(base: string, login: string, password: string, tool: string, params: Record<string, string>): Promise<Envelope> {
+  const url = new URL(`${base}/wp-json/audit-reader/v1/${tool}`);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  const auth = btoa(String.fromCharCode(...new TextEncoder().encode(`${login}:${password}`)));
+  // Redirects are refused, so the password never goes to an address nobody entered.
+  const res = await fetch(url, { redirect: 'manual', headers: { authorization: `Basic ${auth}`, accept: 'application/json' }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
+  if (res.status >= 300 && res.status < 400) throw new WpError(`Web přesměrovává na ${res.headers.get('location') ?? 'jinou adresu'}. Zadej v připojení cílovou adresu.`, 'redirect');
+  const body = (await res.json().catch(() => null)) as any;
+  if (!res.ok) {
+    const code = String(body?.code ?? `http_${res.status}`);
+    throw new WpError(HINTS[code] ?? `HTTP ${res.status} (${code})`, code);
+  }
+  if (!body || !Array.isArray(body.findings) || typeof body.truncated !== 'boolean' || !body.site) throw new WpError('Odpověď nemá formát pluginu WP Audit Reader.', 'bad_envelope');
+  return body as Envelope;
+}
+
+export async function saveConnection(env: Env, siteId: string, baseUrl: string, login: string, password: string, now: number): Promise<void> {
+  const base = normalizeBase(baseUrl);
+  // Proves the credentials before anything is stored.
+  await callTool(base, login, password, 'self-check', {});
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO wp_connections (site_id, base_url, login, password_enc, next_run_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (site_id) DO UPDATE SET base_url = excluded.base_url, login = excluded.login, password_enc = excluded.password_enc,
+         next_run_at = excluded.next_run_at, run_id = NULL, fails = 0, last_error = NULL`,
+    ).bind(siteId, base, login, await encrypt(env.TOKEN_ENC_KEY, password), iso(now)),
+    env.DB.prepare(`INSERT OR IGNORE INTO sources (id, site_id, kind, name, max_age_min, created_at) VALUES ('wp:' || ?1, ?1, 'wp', 'Audit WordPressu', 2880, ?2)`).bind(siteId, iso(now)),
+  ]);
+}
+
+export async function deleteConnection(env: Env, siteId: string, now: number): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM wp_connections WHERE site_id = ?').bind(siteId),
+    env.DB.prepare(`DELETE FROM sources WHERE id = 'wp:' || ?`).bind(siteId),
+    env.DB.prepare('DELETE FROM wp_items WHERE site_id = ?').bind(siteId),
+    env.DB.prepare('DELETE FROM findings WHERE site_id = ?').bind(siteId),
+    env.DB.prepare(`UPDATE incidents SET closed_at = ? WHERE key IN ('silence:wp:' || ?2, 'wp:' || ?2) AND closed_at IS NULL`).bind(iso(now), siteId),
+  ]);
+}
+
+/** Runs up to `maxCalls` requests of due audits. An audit continues over several cron runs, one page per request. */
+export async function runWp(env: Env, now: number, maxCalls = 6): Promise<number> {
+  let calls = 0;
+  const failed = new Set<string>();
+  while (calls < maxCalls) {
+    const due = await env.DB.prepare(
+      `SELECT c.*, s.name AS site_name FROM wp_connections c JOIN sites s ON s.id = c.site_id
+        WHERE s.active = 1 AND (c.run_id IS NOT NULL OR c.next_run_at <= ?) AND c.site_id NOT IN (SELECT value FROM json_each(?))
+        ORDER BY c.run_id IS NULL, c.next_run_at LIMIT 1`,
+    )
+      .bind(iso(now), JSON.stringify([...failed]))
+      .first<Connection>();
+    if (!due) break;
+    calls++;
+    if (!(await step(env, due, now))) failed.add(due.site_id);
+  }
+  return calls;
+}
+
+async function step(env: Env, c: Connection, now: number): Promise<boolean> {
+  const runId = c.run_id ?? randomId();
+  const index = c.run_id ? c.tool_index : 0;
+  const page = c.run_id ? c.page : 0;
+  const cursor = c.run_id ? c.cursor : null;
+  const skipped: string[] = c.run_id ? JSON.parse(c.skipped) : [];
+  const tool = TOOLS[index]!;
+  let result: Envelope;
+  try {
+    const params: Record<string, string> = {};
+    if (tool.batch) params.batch = String(tool.batch);
+    if (cursor) params.cursor = cursor;
+    result = await callTool(c.base_url, c.login, await decrypt(env.TOKEN_ENC_KEY, c.password_enc), tool.name, params);
+  } catch (e) {
+    const code = e instanceof WpError ? e.code : '';
+    const message = `${tool.name}: ${errorText(e)}`;
+    const fails = c.fails + 1;
+    // An older plugin lacks some tools; that is a gap in the audit, not its failure.
+    if (index > 0 && code === 'rest_no_route') {
+      await advance(env, c, runId, index, [...skipped, tool.name], now);
+      return true;
+    }
+    if (fails < MAX_FAILS) {
+      await env.DB.prepare('UPDATE wp_connections SET run_id = ?, tool_index = ?, page = ?, cursor = ?, skipped = ?, fails = ?, last_error = ? WHERE site_id = ?')
+        .bind(runId, index, page, cursor, JSON.stringify(skipped), fails, message, c.site_id)
+        .run();
+    } else if (index === 0) {
+      // Nothing works without self-check: give up until tomorrow. The silence check reports a lasting failure.
+      await env.DB.batch([
+        env.DB.prepare('UPDATE wp_connections SET run_id = NULL, fails = 0, last_error = ?, next_run_at = ? WHERE site_id = ?').bind(message, iso(now + EVERY_MS), c.site_id),
+        env.DB.prepare(`UPDATE sources SET last_error = ? WHERE id = 'wp:' || ?`).bind(message, c.site_id),
+      ]);
+    } else {
+      await env.DB.prepare('UPDATE wp_connections SET last_error = ? WHERE site_id = ?').bind(message, c.site_id).run();
+      await advance(env, c, runId, index, [...skipped, tool.name], now);
+    }
+    return false;
+  }
+
+  const more = !!result.next_cursor && result.next_cursor !== cursor && page + 1 < MAX_PAGES;
+  // Findings missing from an incomplete or unverifiable answer must not count as fixed.
+  const complete = (page === 0 || c.tool_complete === 1) && (more || !result.truncated) && !result.findings.some((f) => /cannot-verify|source-unavailable/.test(f.finding_key));
+  await env.DB.batch([...storePage(env, c.site_id, runId, tool.name, result, now)]);
+  if (more) {
+    await env.DB.prepare(
+      'UPDATE wp_connections SET run_id = ?, tool_index = ?, cursor = ?, page = ?, tool_complete = ?, fails = 0, skipped = ? WHERE site_id = ?',
+    )
+      .bind(runId, index, result.next_cursor, page + 1, complete ? 1 : 0, JSON.stringify(skipped), c.site_id)
+      .run();
+    return true;
+  }
+  if (complete) {
+    const stmts = [env.DB.prepare('UPDATE findings SET resolved_at = ? WHERE site_id = ? AND tool = ? AND run_id <> ? AND resolved_at IS NULL').bind(iso(now), c.site_id, tool.name, runId)];
+    if (tool.name === 'plugins-themes') stmts.push(env.DB.prepare('DELETE FROM wp_items WHERE site_id = ? AND run_id <> ?').bind(c.site_id, runId));
+    await env.DB.batch(stmts);
+  }
+  await advance(env, c, runId, index, complete ? skipped : [...skipped, tool.name], now);
+  return true;
+}
+
+function storePage(env: Env, siteId: string, runId: string, tool: string, r: Envelope, now: number): D1PreparedStatement[] {
+  const stmts = [
+    env.DB.prepare(
+      `INSERT INTO findings (site_id, key, locator, tool, severity, title, evidence, first_seen, last_seen, run_id)
+       SELECT ?1, value ->> 'finding_key', COALESCE(value ->> 'path', value ->> 'id', ''), ?2, value ->> 'severity_hint', value ->> 'title', value ->> 'evidence', ?3, ?3, ?4
+         FROM json_each(?5) WHERE true
+       ON CONFLICT (site_id, key, locator) DO UPDATE SET tool = excluded.tool, severity = excluded.severity, title = excluded.title, evidence = excluded.evidence,
+         last_seen = excluded.last_seen, run_id = excluded.run_id,
+         first_seen = CASE WHEN resolved_at IS NULL THEN first_seen ELSE excluded.first_seen END, resolved_at = NULL`,
+    ).bind(siteId, tool, iso(now), runId, JSON.stringify(r.findings)),
+  ];
+  if (tool === 'self-check') {
+    stmts.push(env.DB.prepare('UPDATE wp_connections SET plugin_version = ?, wp_version = ? WHERE site_id = ?').bind(r.site.plugin_version, r.site.wp_version, siteId));
+  }
+  if (tool === 'environment') {
+    stmts.push(
+      env.DB.prepare('UPDATE wp_connections SET php_version = ?, core_update = ? WHERE site_id = ?').bind(
+        r.data?.php?.version ?? null,
+        r.data?.updates?.core_available ? (r.data.updates.core_latest ?? 'ano') : null,
+        siteId,
+      ),
+    );
+  }
+  if (tool === 'plugins-themes') {
+    stmts.push(
+      env.DB.prepare(
+        `INSERT OR REPLACE INTO wp_items (site_id, type, slug, name, version, active, update_to, auto_update, vuln, run_id)
+         SELECT ?1, value ->> 'type', value ->> 'slug', value ->> 'name', value ->> 'version', value ->> 'active', NULLIF(value ->> 'update', ''), value ->> 'auto_update',
+                COALESCE(value ->> '$.vulnerabilities.status', 'n/a'), ?2 FROM json_each(?3)`,
+      ).bind(siteId, runId, JSON.stringify(r.data?.items ?? [])),
+    );
+  }
+  return stmts;
+}
+
+/** Moves to the next tool, or closes the audit after the last one. */
+async function advance(env: Env, c: Connection, runId: string, index: number, skipped: string[], now: number): Promise<void> {
+  if (index + 1 < TOOLS.length) {
+    await env.DB.prepare('UPDATE wp_connections SET run_id = ?, tool_index = ?, cursor = NULL, page = 0, tool_complete = 1, fails = 0, skipped = ? WHERE site_id = ?')
+      .bind(runId, index + 1, JSON.stringify(skipped), c.site_id)
+      .run();
+    return;
+  }
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE wp_connections SET run_id = NULL, tool_index = 0, cursor = NULL, page = 0, fails = 0, skipped = '[]', last_skipped = ?, last_run_at = ?, next_run_at = ?,
+              last_error = CASE WHEN ? THEN last_error END WHERE site_id = ?`,
+    ).bind(JSON.stringify(skipped), iso(now), iso(now + EVERY_MS), skipped.length ? 1 : 0, c.site_id),
+    env.DB.prepare(`UPDATE sources SET last_ok_at = ?, last_error = NULL WHERE id = 'wp:' || ?`).bind(iso(now), c.site_id),
+  ]);
+  await updateWpIncident(env, c.site_id, now, runId);
+}
+
+/** Evidence such as "line 1" says little without the file it is in. */
+export const describe = (f: { evidence: string; locator: string }) => (f.locator && !f.evidence.includes(f.locator) ? `${f.locator} (${f.evidence})` : f.evidence);
+
+/** One incident per site for all critical findings. It is mailed again only when the finished audit brought a new one. */
+export async function updateWpIncident(env: Env, siteId: string, now: number, runId?: string): Promise<void> {
+  const rows = await env.DB.prepare(
+    `SELECT f.title, f.evidence, f.locator, f.first_seen, f.last_seen, f.run_id, s.name FROM findings f JOIN sites s ON s.id = f.site_id
+      WHERE f.site_id = ? AND f.severity = 'critical' AND f.resolved_at IS NULL AND f.ignored = 0 ORDER BY f.first_seen DESC, f.key`,
+  )
+    .bind(siteId)
+    .all<{ title: string; evidence: string; locator: string; first_seen: string; last_seen: string; run_id: string; name: string }>();
+  const list = rows.results;
+  if (!list.length) return closeIncident(env, `wp:${siteId}`, now);
+  const fresh = !!runId && list.some((f) => f.run_id === runId && f.first_seen === f.last_seen);
+  const shown = list.slice(0, 10).map((f) => `${f.title}: ${describe(f)}`);
+  if (list.length > shown.length) shown.push(`a dalších ${list.length - shown.length}`);
+  await openIncident(
+    env,
+    { key: `wp:${siteId}`, siteId, kind: 'wp', title: `${list[0]!.name}: kritické nálezy ve WordPressu (${list.length})`, detail: shown.join('\n'), remind: fresh },
+    now,
+  );
+}

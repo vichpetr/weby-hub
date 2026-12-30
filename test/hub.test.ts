@@ -1,0 +1,316 @@
+import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { authenticate } from '../src/access';
+import { classifyBot, classifyReferrer } from '../src/bots';
+import type { Env } from '../src/env';
+import { tick } from '../src/index';
+import { mailIncidents, mailSummary } from '../src/notify';
+import { createReportSource, receiveReport, runSilence } from '../src/sources';
+import { runTraffic, summarize, trafficQuery } from '../src/traffic';
+import { checkOnce, runUptime } from '../src/uptime';
+import { decrypt, encrypt, iso, localParts } from '../src/util';
+import { web } from '../src/web';
+import { deleteConnection, normalizeBase, runWp, saveConnection, updateWpIncident } from '../src/wp';
+import { createD1 } from './d1';
+
+const T0 = Date.parse('2026-12-31T10:00:00Z');
+const MIN = 60_000;
+const HOUR = 60 * MIN;
+let db: ReturnType<typeof createD1>;
+let mails: any[];
+let env: Env;
+let mailFails = false;
+
+const all = (sql: string) => db.raw.prepare(sql).all() as any[];
+const one = (sql: string) => db.raw.prepare(sql).get() as any;
+const mockFetch = (fn: (url: string, init: any) => Response | Promise<Response>) => vi.stubGlobal('fetch', vi.fn(async (u: any, i: any) => fn(String(u), i)));
+
+beforeEach(() => {
+  db = createD1();
+  mails = [];
+  mailFails = false;
+  env = {
+    DB: db as any,
+    EMAIL: { send: async (m: any) => { if (mailFails) throw new Error('mail down'); mails.push(m); } } as any,
+    PUBLIC_URL: 'https://weby.petrvich.work',
+    TIMEZONE: 'Europe/Prague',
+    NOTIFY_FROM: 'weby@petrvich.work',
+    NOTIFY_TO: 'a@example.com',
+    ALLOWED_EMAILS: 'a@example.com',
+    ACCESS_TEAM_DOMAIN: '',
+    ACCESS_AUD: '',
+    CF_ANALYTICS_TOKEN: 't',
+    TOKEN_ENC_KEY: 'x'.repeat(40),
+    DEV_EMAIL: 'a@example.com',
+  };
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+afterEach(() => vi.unstubAllGlobals());
+
+describe('uptime', () => {
+  it('follows redirects on the same domain and accepts a redirect elsewhere', async () => {
+    mockFetch((u) => (u === 'https://a.cz/' ? new Response(null, { status: 301, headers: { location: 'https://www.a.cz/' } }) : new Response('ahoj')));
+    expect(await checkOnce('https://a.cz', 'ahoj')).toMatchObject({ ok: true, status: 200 });
+    mockFetch(() => new Response(null, { status: 302, headers: { location: 'https://accounts.google.com/x' } }));
+    expect(await checkOnce('https://a.cz', null)).toMatchObject({ ok: true, status: 302 });
+    mockFetch(() => new Response(null, { status: 302, headers: { location: '/' } }));
+    expect((await checkOnce('https://a.cz', null)).ok).toBe(false);
+  });
+  it('reports missing text and server errors', async () => {
+    mockFetch(() => new Response('nic'));
+    expect((await checkOnce('https://a.cz', 'ahoj')).error).toContain('chybí text');
+    mockFetch(() => new Response('', { status: 503 }));
+    expect((await checkOnce('https://a.cz', null)).error).toBe('HTTP 503');
+  });
+  it('ignores a single failed try, opens one incident for an outage, mails it once and mails the recovery', async () => {
+    let tries = 0;
+    mockFetch((u) => new Response('', { status: u.includes('izodiamant') && tries++ === 0 ? 500 : 200 }));
+    await runUptime(env, T0, 0);
+    expect(all('SELECT * FROM incidents')).toHaveLength(0);
+
+    mockFetch((u) => new Response('', { status: u.includes('izodiamant') ? 500 : 200 }));
+    for (const m of [15, 30]) {
+      await runUptime(env, T0 + m * MIN, 0);
+      await mailIncidents(env, T0 + m * MIN);
+    }
+    expect(all('SELECT * FROM incidents')).toHaveLength(1);
+    expect(mails).toHaveLength(1);
+    expect(mails[0].subject).toBe('Izodiamant neodpovídá');
+
+    mockFetch(() => new Response(''));
+    await runUptime(env, T0 + 45 * MIN, 0);
+    await mailIncidents(env, T0 + 45 * MIN);
+    await mailIncidents(env, T0 + 50 * MIN);
+    expect(mails).toHaveLength(2);
+    expect(mails[1].subject).toBe('Vyřešeno: Izodiamant neodpovídá');
+    expect(mails[1].text).toContain('30 min');
+    expect(one("SELECT AVG(ok) a FROM checks WHERE site_id = 'izodiamant'").a).toBe(0.5);
+  });
+  it('sends an unsent incident later when the mail service fails', async () => {
+    mockFetch(() => new Response('', { status: 500 }));
+    await runUptime(env, T0, 0);
+    mailFails = true;
+    await expect(mailIncidents(env, T0)).rejects.toThrow();
+    mailFails = false;
+    await mailIncidents(env, T0 + MIN);
+    expect(mails).toHaveLength(1);
+    expect(mails[0].subject).toContain('(+9)');
+  });
+});
+
+describe('sources', () => {
+  const report = (token: string, body?: string) => new Request('https://x/api/report', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body });
+  it('accepts reports by token, opens an incident on fail and closes it on ok', async () => {
+    const token = await createReportSource(env, 'Záloha', null, 60, T0);
+    expect(one("SELECT token_hash FROM sources WHERE kind = 'report'").token_hash).not.toContain(token);
+    expect((await receiveReport(env, report('whb_' + 'a'.repeat(43)), T0)).status).toBe(401);
+    expect((await receiveReport(env, report(token, '[]nonsense'), T0)).status).toBe(400);
+    expect((await receiveReport(env, report(token, 'null'), T0)).status).toBe(400);
+    expect((await receiveReport(env, report(token, '{"status":"boom"}'), T0)).status).toBe(400);
+    expect((await receiveReport(env, report(token, 'x'.repeat(5000)), T0)).status).toBe(413);
+    expect((await receiveReport(env, report(token, '{"status":"fail","message":"disk"}'), T0)).status).toBe(200);
+    expect(one('SELECT * FROM incidents').title).toBe('Záloha hlásí chybu');
+    expect((await receiveReport(env, report(token), T0 + MIN)).status).toBe(200);
+    expect(one('SELECT closed_at FROM incidents').closed_at).toBeTruthy();
+  });
+  it('notices silence and its end', async () => {
+    db.raw.exec("DELETE FROM sources WHERE kind <> 'report'");
+    const token = await createReportSource(env, 'Záloha', 'auta', 60, T0);
+    await runSilence(env, T0 + 59 * MIN);
+    expect(all('SELECT * FROM incidents')).toHaveLength(0);
+    await runSilence(env, T0 + 61 * MIN);
+    await runSilence(env, T0 + 90 * MIN);
+    expect(all('SELECT * FROM incidents')).toHaveLength(1);
+    expect(one('SELECT title FROM incidents').title).toBe('Ticho: Správa auta – Záloha');
+    await receiveReport(env, report(token), T0 + 100 * MIN);
+    await runSilence(env, T0 + 101 * MIN);
+    expect(one('SELECT closed_at FROM incidents').closed_at).toBeTruthy();
+  });
+});
+
+describe('traffic', () => {
+  it('classifies bots and referrers', () => {
+    expect(classifyBot('Mozilla/5.0 (compatible; ClaudeBot/1.0)')).toEqual({ bot: 'ClaudeBot', purpose: 'training' });
+    expect(classifyBot('Mozilla/5.0 ChatGPT-User/1.0')?.purpose).toBe('user');
+    expect(classifyBot('Mozilla/5.0 (iPhone)')).toBeNull();
+    expect(['chatgpt.com', 'www.google.cz', 'gemini.google.com', 'l.facebook.com', 'notgoogle.com', 'search.seznam.cz', ''].map(classifyReferrer)).toEqual(['ai', 'search', 'ai', 'social', 'link', 'search', 'direct']);
+  });
+  it('rejects values that could change the query', () => {
+    expect(() => trafficQuery('x', ['a.cz'], '2026-12-30')).toThrow();
+    expect(() => trafficQuery('a'.repeat(32), ['a.cz"}'], '2026-12-30')).toThrow();
+  });
+  it('merges user agents and leaves out own hosts', () => {
+    const g = (ua: string, count: number) => ({ count, dimensions: { userAgent: ua } });
+    const r = (h: string, visits: number) => ({ count: 1, sum: { visits }, dimensions: { clientRefererHost: h } });
+    const s = summarize([g('GPTBot/1', 3), g('GPTBot/2', 4), g('Safari', 9)], [r('a.cz', 5), r('claude.ai', 2)], ['a.cz']);
+    expect(s.bots).toEqual([{ bot: 'GPTBot', purpose: 'training', requests: 7 }]);
+    expect(s.refs).toEqual([{ host: 'claude.ai', channel: 'ai', visits: 2 }]);
+  });
+  it('fills the last seven days and records an API error', async () => {
+    db.raw.exec("UPDATE sites SET active = 0 WHERE id <> 'izodiamant'");
+    mockFetch(() => Response.json({ data: null, errors: [{ message: 'not authorized' }] }));
+    expect(await runTraffic(env, T0)).toBe(0);
+    expect(one("SELECT last_error, last_ok_at FROM sources WHERE id = 'traffic:izodiamant'")).toEqual({ last_error: 'not authorized', last_ok_at: null });
+    mockFetch(() => Response.json({ data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], agents: [], referrers: [] }] } }, errors: null }));
+    for (let i = 0; i < 9; i++) await runTraffic(env, T0 + i);
+    expect(all('SELECT day FROM traffic_daily ORDER BY day').map((r) => r.day)).toEqual(['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30']);
+    expect(one("SELECT last_error FROM sources WHERE id = 'traffic:izodiamant'").last_error).toBeNull();
+  });
+});
+
+describe('WordPress audit', () => {
+  const envelope = (over: object = {}) => ({ schema_version: '1.0', generated_at: '', site: { url: '', plugin_version: '1.0.0', wp_version: '6.9' }, data: {}, findings: [], warnings: [], truncated: false, next_cursor: null, ...over });
+  const f = (key: string, severity = 'critical', path?: string) => ({ finding_key: key, severity_hint: severity, title: key, evidence: 'e', ...(path ? { path } : {}) });
+  let tools: Record<string, (url: URL) => object | Response>;
+  const serve = () =>
+    mockFetch((u, init) => {
+      const url = new URL(u);
+      expect(init.redirect).toBe('manual');
+      expect(init.headers.authorization).toBe(`Basic ${btoa('hub:tajne heslo')}`);
+      const out = tools[url.pathname.split('/').at(-1)!]?.(url) ?? envelope();
+      return out instanceof Response ? out : Response.json(out);
+    });
+  const connect = () => saveConnection(env, 'ms-svetylko', 'https://www.svetylko.com/', 'hub', 'tajne heslo', T0);
+  const fullRun = async (now: number) => { for (let i = 0; i < 6; i++) await runWp(env, now + i * MIN, 6); };
+  beforeEach(() => { tools = {}; serve(); });
+
+  it('stores the password encrypted and refuses wrong credentials', async () => {
+    tools['self-check'] = () => Response.json({ code: 'rest_no_route' }, { status: 404 });
+    await expect(connect()).rejects.toThrow('nemá zapnutou volbu');
+    expect(all('SELECT * FROM wp_connections')).toHaveLength(0);
+    tools['self-check'] = () => new Response(null, { status: 301, headers: { location: 'https://jinde.cz' } });
+    await expect(connect()).rejects.toThrow('přesměrovává');
+    delete tools['self-check'];
+    await connect();
+    const row = one('SELECT * FROM wp_connections');
+    expect(row.password_enc).not.toContain('tajne');
+    expect(await decrypt(env.TOKEN_ENC_KEY, row.password_enc)).toBe('tajne heslo');
+    expect(() => normalizeBase('http://a.cz')).toThrow();
+  });
+  it('pages through results, tracks findings and mails only new critical ones', async () => {
+    tools['plugins-themes'] = (u) =>
+      u.searchParams.get('cursor')
+        ? envelope({ data: { items: [{ type: 'theme', slug: 't', name: 'T', version: '1', active: true, update: null, auto_update: false, vulnerabilities: { status: 'none', items: [] } }] } })
+        : envelope({ data: { items: [{ type: 'plugin', slug: 'p', name: 'P', version: '1', active: true, update: '2', auto_update: false, vulnerabilities: { status: 'known', items: [] } }] }, findings: [f('plugins/vulnerable-p')], truncated: true, next_cursor: 'c2' });
+    tools['environment'] = () => envelope({ data: { php: { version: '8.3' }, updates: { core_available: true, core_latest: '7.0' } } });
+    await connect();
+    await fullRun(T0);
+    expect(one('SELECT wp_version, php_version, core_update, run_id, last_skipped FROM wp_connections')).toEqual({ wp_version: '6.9', php_version: '8.3', core_update: '7.0', run_id: null, last_skipped: '[]' });
+    expect(all('SELECT slug, update_to, active, vuln FROM wp_items ORDER BY slug')).toEqual([{ slug: 'p', update_to: '2', active: 1, vuln: 'known' }, { slug: 't', update_to: null, active: 1, vuln: 'none' }]);
+    await mailIncidents(env, T0 + HOUR);
+    expect(mails).toHaveLength(1);
+
+    await fullRun(T0 + 25 * HOUR);
+    await mailIncidents(env, T0 + 26 * HOUR);
+    expect(mails).toHaveLength(1);
+
+    tools['suspicious-files'] = () => envelope({ findings: [f('files/php-in-uploads-x', 'critical', 'a.php'), f('files/php-in-uploads-x', 'critical', 'b.php')] });
+    await fullRun(T0 + 50 * HOUR);
+    await mailIncidents(env, T0 + 51 * HOUR);
+    expect(mails).toHaveLength(2);
+    expect(mails[1].subject).toContain('(3)');
+
+    delete tools['suspicious-files'];
+    delete tools['plugins-themes'];
+    await fullRun(T0 + 75 * HOUR);
+    await mailIncidents(env, T0 + 76 * HOUR);
+    expect(all('SELECT * FROM findings WHERE resolved_at IS NULL')).toHaveLength(0);
+    expect(mails[2].subject).toContain('Vyřešeno');
+  });
+  it('does not call findings fixed when the answer was incomplete', async () => {
+    tools['core-integrity'] = () => envelope({ findings: [f('core/modified-x')] });
+    await connect();
+    await fullRun(T0);
+    tools['core-integrity'] = () => envelope({ findings: [f('core/cannot-verify', 'warn')] });
+    await fullRun(T0 + 25 * HOUR);
+    expect(one("SELECT resolved_at FROM findings WHERE key = 'core/modified-x'").resolved_at).toBeNull();
+    expect(one('SELECT last_skipped FROM wp_connections').last_skipped).toBe('["core-integrity"]');
+    tools['core-integrity'] = () => envelope({ truncated: true });
+    await fullRun(T0 + 50 * HOUR);
+    expect(one("SELECT resolved_at FROM findings WHERE key = 'core/modified-x'").resolved_at).toBeNull();
+  });
+  it('skips a tool that keeps failing, finishes the rest, and gives up for a day when nothing works', async () => {
+    tools['content-scan'] = () => new Response('gateway', { status: 504 });
+    await connect();
+    for (let i = 0; i < 12; i++) await runWp(env, T0 + i * MIN, 6);
+    const c = one('SELECT run_id, last_skipped, last_error FROM wp_connections');
+    expect(c).toMatchObject({ run_id: null, last_skipped: '["content-scan"]' });
+    expect(c.last_error).toContain('504');
+    tools['self-check'] = () => Response.json({ code: 'audit_reader_disabled' }, { status: 403 });
+    for (let i = 0; i < 5; i++) await runWp(env, T0 + 25 * HOUR + i * MIN, 6);
+    expect(one('SELECT next_run_at FROM wp_connections').next_run_at > iso(T0 + 48 * HOUR)).toBe(true);
+    expect(one("SELECT last_error FROM sources WHERE kind = 'wp'").last_error).toContain('vypnutý');
+    db.raw.exec("DELETE FROM sources WHERE kind <> 'wp'");
+    await runSilence(env, T0 + 60 * HOUR);
+    expect(one('SELECT title FROM incidents').title).toBe('Ticho: MŠ Světýlko – Audit WordPressu');
+  });
+  it('closes the incident when the findings are ignored, and cleans up on disconnect', async () => {
+    tools['core-integrity'] = () => envelope({ findings: [f('core/modified-x')] });
+    await connect();
+    await fullRun(T0);
+    db.raw.exec('UPDATE findings SET ignored = 1');
+    await updateWpIncident(env, 'ms-svetylko', T0 + HOUR);
+    expect(one('SELECT closed_at FROM incidents').closed_at).toBeTruthy();
+    await deleteConnection(env, 'ms-svetylko', T0 + HOUR);
+    expect(all('SELECT * FROM findings')).toHaveLength(0);
+  });
+});
+
+describe('summary', () => {
+  it('goes out once a day from seven in the morning local time', async () => {
+    expect(localParts(Date.parse('2026-12-31T23:30:00Z'), 'Europe/Prague')).toEqual({ day: '2027-01-01', hour: 0 });
+    expect(await mailSummary(env, Date.parse('2026-12-31T05:55:00Z'))).toBe(false);
+    expect(await mailSummary(env, Date.parse('2026-12-31T06:00:00Z'))).toBe(true);
+    expect(await mailSummary(env, Date.parse('2026-12-31T09:00:00Z'))).toBe(false);
+    expect(mails[0].subject).toBe('Weby: vše v pořádku');
+  });
+});
+
+describe('access', () => {
+  it('lets in only a valid token of an allowed e-mail', async () => {
+    const { publicKey, privateKey } = await generateKeyPair('RS256');
+    const keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(publicKey)), kid: 'k', alg: 'RS256' }] });
+    const e = { ...env, ACCESS_TEAM_DOMAIN: 'https://t.cloudflareaccess.com', ACCESS_AUD: 'aud' };
+    const sign = (email: string, aud = 'aud', exp = '1h') => new SignJWT({ email }).setProtectedHeader({ alg: 'RS256', kid: 'k' }).setIssuer(e.ACCESS_TEAM_DOMAIN).setAudience(aud).setExpirationTime(exp).sign(privateKey);
+    const auth = async (t?: string, ee = e) => authenticate(new Request('https://weby.petrvich.work/', { headers: t ? { 'cf-access-jwt-assertion': t } : {} }), ee, keys);
+    expect(await auth(await sign('A@example.com'))).toEqual({ email: 'a@example.com' });
+    expect(await auth(await sign('b@example.com'))).toEqual({ status: 403 });
+    expect(await auth(await sign('a@example.com', 'jiny'))).toEqual({ status: 403 });
+    expect(await auth(await sign('a@example.com', 'aud', '-1h'))).toEqual({ status: 403 });
+    expect(await auth()).toEqual({ status: 403 });
+    expect(await auth(undefined, env)).toEqual({ status: 503 });
+  });
+  it('protects every page and refuses posts from another origin', async () => {
+    for (const p of ['/', '/web/auta', '/wordpress', '/problemy', '/nastaveni']) expect((await web.request(`https://weby.petrvich.work${p}`, {}, env)).status).toBe(503);
+    const post = (origin: string) => web.request('http://localhost/web/auta/nastaveni', { method: 'POST', headers: { origin }, body: new URLSearchParams({ url: 'https://auta.petrvich.work', active: '0' }) }, env);
+    expect((await post('https://zly.cz')).status).toBe(403);
+    expect(one("SELECT active FROM sites WHERE id = 'auta'").active).toBe(1);
+    expect((await post('http://localhost')).status).toBe(200);
+    expect(one("SELECT active FROM sites WHERE id = 'auta'").active).toBe(0);
+  });
+});
+
+describe('pages and cron', () => {
+  it('renders and escapes', async () => {
+    db.raw.exec(`INSERT INTO incidents (id, key, site_id, kind, title, opened_at) VALUES ('1', 'k', 'auta', 'down', '<script>x</script>', '2026-12-31T10:00:00Z')`);
+    for (const p of ['/', '/web/auta', '/web/ms-svetylko', '/wordpress', '/problemy', '/nastaveni']) {
+      const r = await web.request(`http://localhost${p}`, {}, env);
+      expect(r.status).toBe(200);
+      expect(await r.text()).not.toContain('<script>');
+    }
+    expect((await web.request('http://localhost/web/neni', {}, env)).status).toBe(404);
+  });
+  it('health turns red when the cron stops', async () => {
+    const health = async () => (await web.request('https://weby.petrvich.work/healthz', {}, env)).status;
+    expect(await health()).toBe(200);
+    mockFetch(() => Response.json({}));
+    await tick(env, Date.now());
+    expect(await health()).toBe(200);
+    db.raw.exec("UPDATE meta SET value = '2026-01-01T00:00:00Z' WHERE key = 'last_tick'");
+    expect(await health()).toBe(503);
+  });
+  it('encrypts with a random nonce and refuses a weak key', async () => {
+    expect(await encrypt(env.TOKEN_ENC_KEY, 'a')).not.toBe(await encrypt(env.TOKEN_ENC_KEY, 'a'));
+    await expect(encrypt('short', 'a')).rejects.toThrow();
+  });
+});

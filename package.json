@@ -1,0 +1,25 @@
+{
+  "name": "weby-hub",
+  "version": "0.1.0",
+  "description": "Přehled a hlídání webů ve správě",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --test-scheduled --host localhost:8787 --var DEV_EMAIL:dev@localhost",
+    "deploy": "wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply weby-hub --remote",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "hono": "^5.0.7",
+    "jose": "^6.3.1"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261227.1",
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.177.0"
+  }
+}
