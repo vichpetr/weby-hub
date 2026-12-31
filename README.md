@@ -28,6 +28,7 @@ Nasazuje Cloudflare (Workers Builds, Worker `weby-hub` napojený na toto repo). 
 Nastavení v Cloudflare u Workeru `weby-hub`:
 
 - **Settings → Build:** build command `npm run build`, deploy command `npm run deploy`.
+- **Náhledy větví (Previews)** jsou vypnuté: hub má jen produkční databázi a přihlášení, změny kontroluje CI.
 - **API token buildu** (`weby-hub build token`) potřebuje k výchozím oprávněním navíc **Account → D1 → Edit**, jinak migrace selžou.
 - **Settings → Variables and Secrets**, typ Secret:
 
