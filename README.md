@@ -69,7 +69,7 @@ Doména `petrvich.work` musí mít zapnuté Cloudflare Email Sending (plánovač
 - Přihlášení platí 14 dní, v databázi je jen otisk. Vypnutí účtu ho zruší hned.
 - Bez přihlášení odpovídá jen přihlašovací stránka, `/healthz` (běží / neběží a čas posledního běhu) a `/api/report` (vyžaduje token, v databázi je jen jeho otisk).
 - Formuláře přijímají jen požadavky z vlastní domény, stránky mají přísnou CSP, která povolí jen vlastní skripty.
-- Hesla aplikací z WordPressu jsou šifrovaná (AES-GCM) a neposílají se na přesměrované adresy.
+- Hesla aplikací a OAuth tokeny z WordPressu jsou šifrované (AES-GCM) a neposílají se na přesměrované adresy.
 - Hub do sledovaných webů nic nezapisuje.
 - IP adresy návštěvníků z Cloudflare hub použije jen při výpočtu k rozlišení lidí a robotů. Do databáze ani do logu se neukládají.
 
@@ -89,10 +89,15 @@ Adresy v `ALLOWED_EMAILS` (`wrangler.jsonc`) jsou vždy aktivní správci, takž
 
 ## Připojení WordPressu
 
-1. Plugin wp-audit-reader ve verzi s REST routami a MCP Adapter.
-2. Nástroje → Audit Reader: **Enable access** a **Also offer the tools as read-only REST routes**.
-3. Uživatel s rolí `audit_reader` a heslo aplikace.
-4. V hubu: detail webu → Připojit plugin. Přihlašovací údaje se ověří a heslo se uloží zašifrované.
+Přes OAuth (doporučeno, plugin novější než 0.2.0):
+
+1. Nástroje → Audit Reader: zapni přístup, zapni přihlášení přes OAuth a mezi další povolené aplikace přidej `weby.petrvich.work`.
+2. Uživatel s rolí `audit_reader`. Heslo aplikace nepotřebuje.
+3. V hubu: detail webu → **Připojit přes WordPress** a ve WordPressu jako správce potvrdit.
+
+Tokeny jsou v databázi zašifrované a obnovují se samy. Souhlas platí 90 dní, týden před koncem přijde e-mail a stačí krok 3 zopakovat. Odpojení v hubu souhlas ve WordPressu zruší.
+
+Heslem aplikace: v pluginu zapni čtecí REST routy, vytvoř uživateli `audit_reader` heslo aplikace a vlož ho v detailu webu pod **Připojit heslem aplikace**.
 
 ## Hlášení z vlastní aplikace
 

@@ -85,6 +85,8 @@ export interface WpView {
   site_id: string;
   base_url: string;
   login: string;
+  auth: 'password' | 'oauth';
+  oauth_until: string | null;
   run_id: string | null;
   tool_index: number;
   last_run_at: string | null;
@@ -100,7 +102,7 @@ export interface WpView {
 export async function siteWp(env: Env, siteId: string) {
   const [conn, items, findings] = await Promise.all([
     env.DB.prepare(
-      `SELECT site_id, base_url, login, run_id, tool_index, last_run_at, next_run_at, last_error, last_skipped, wp_version, php_version, plugin_version, core_update FROM wp_connections WHERE site_id = ?`,
+      `SELECT site_id, base_url, login, auth, oauth_until, run_id, tool_index, last_run_at, next_run_at, last_error, last_skipped, wp_version, php_version, plugin_version, core_update FROM wp_connections WHERE site_id = ?`,
     )
       .bind(siteId)
       .first<WpView>(),

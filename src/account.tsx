@@ -9,15 +9,15 @@ import { PASSKEY_JS, finishRegistration, finishSignIn, listPasskeys, startRegist
 import { field, ownOrigin, page, type App, type C } from './ui';
 import { decrypt, encrypt, errorText, formatLocal, iso, randomId } from './util';
 
-const FLOW_COOKIE = { google: '__Host-google', passkey: '__Host-passkey' } as const;
+const FLOW_COOKIE = { google: '__Host-google', passkey: '__Host-passkey', wp: '__Host-wp' } as const;
 const FLOW_MS = 10 * 60_000;
 const COOKIE = { path: '/', secure: true, httpOnly: true, sameSite: 'Lax' } as const;
 
-async function saveFlow(c: C, kind: keyof typeof FLOW_COOKIE, flow: object) {
+export async function saveFlow(c: C, kind: keyof typeof FLOW_COOKIE, flow: object) {
   setCookie(c, FLOW_COOKIE[kind], await encrypt(c.env.TOKEN_ENC_KEY, JSON.stringify({ kind, flow, until: Date.now() + FLOW_MS })), { ...COOKIE, maxAge: FLOW_MS / 1000 });
 }
 
-async function takeFlow<T>(c: C, kind: keyof typeof FLOW_COOKIE): Promise<T | null> {
+export async function takeFlow<T>(c: C, kind: keyof typeof FLOW_COOKIE): Promise<T | null> {
   const value = getCookie(c, FLOW_COOKIE[kind]);
   deleteCookie(c, FLOW_COOKIE[kind], COOKIE);
   if (!value) return null;

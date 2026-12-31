@@ -1,6 +1,7 @@
 import type { Env } from './env';
 import { closeIncident, openIncident } from './incidents';
-import { decrypt, encrypt, errorText, iso, randomId } from './util';
+import { decrypt, encrypt, errorText, formatLocal, iso, randomId } from './util';
+import { WpError, callMcp, callTool, normalizeBase, renewTokens, revokeTokens, type Envelope, type Params, type WpTokens } from './wp-client';
 
 /** Read-only tools of the WP Audit Reader plugin, in the order of one audit. */
 const TOOLS: { name: string; batch?: number }[] = [
@@ -18,32 +19,18 @@ const TOOLS: { name: string; batch?: number }[] = [
   { name: 'debug-log' },
 ];
 const EVERY_MS = 24 * 3600_000;
-const REQUEST_TIMEOUT_MS = 60_000;
 const MAX_FAILS = 3;
+/** The plugin ends an authorization 90 days after consent, however often its tokens are renewed. */
+const OAUTH_GRANT_MS = 90 * 24 * 3600_000;
+const OAUTH_WARN_MS = 7 * 24 * 3600_000;
 const MAX_PAGES = 200;
-
-interface Finding {
-  finding_key: string;
-  severity_hint: string;
-  title: string;
-  evidence: string;
-  path?: string;
-  id?: string;
-}
-
-interface Envelope {
-  site: { plugin_version: string; wp_version: string };
-  data: any;
-  findings: Finding[];
-  truncated: boolean;
-  next_cursor: string | null;
-}
 
 interface Connection {
   site_id: string;
   site_name: string;
   base_url: string;
   login: string;
+  auth: 'password' | 'oauth';
   password_enc: string;
   run_id: string | null;
   tool_index: number;
@@ -54,75 +41,94 @@ interface Connection {
   skipped: string;
 }
 
-class WpError extends Error {
-  constructor(
-    message: string,
-    readonly code: string,
-  ) {
-    super(message);
-  }
-}
-
-const HINTS: Record<string, string> = {
-  rest_no_route: 'Plugin není nainstalovaný, nebo nemá zapnutou volbu „Also offer the tools as read-only REST routes“.',
-  audit_reader_disabled: 'Přístup je v pluginu vypnutý (Nástroje → Audit Reader → Enable access).',
-  audit_reader_forbidden: 'Uživatel nemá roli audit_reader.',
-  audit_reader_unauthenticated: 'WordPress nepřijal jméno a heslo aplikace.',
-  incorrect_password: 'WordPress nepřijal heslo aplikace.',
-  invalid_username: 'Uživatel ve WordPressu neexistuje.',
-  rest_disabled: 'Web blokuje REST API pro nepřihlášené a heslo aplikace nepřijal.',
-  audit_reader_rate_limited: 'Plugin omezil počet dotazů.',
-};
-
-/** An https origin with an optional path of a WordPress in a subfolder, without a trailing slash. */
-export function normalizeBase(input: string): string {
-  const u = new URL(input);
-  if (u.protocol !== 'https:' || u.username || u.password) throw new Error('Adresa WordPressu musí začínat https://');
-  return (u.origin + u.pathname).replace(/\/+$/, '');
-}
-
-export async function callTool(base: string, login: string, password: string, tool: string, params: Record<string, string>): Promise<Envelope> {
-  const url = new URL(`${base}/wp-json/audit-reader/v1/${tool}`);
-  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
-  const auth = btoa(String.fromCharCode(...new TextEncoder().encode(`${login}:${password}`)));
-  // Redirects are refused, so the password never goes to an address nobody entered.
-  const res = await fetch(url, { redirect: 'manual', headers: { authorization: `Basic ${auth}`, accept: 'application/json' }, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) });
-  if (res.status >= 300 && res.status < 400) throw new WpError(`Web přesměrovává na ${res.headers.get('location') ?? 'jinou adresu'}. Zadej v připojení cílovou adresu.`, 'redirect');
-  const body = (await res.json().catch(() => null)) as any;
-  if (!res.ok) {
-    const code = String(body?.code ?? `http_${res.status}`);
-    throw new WpError(HINTS[code] ?? `HTTP ${res.status} (${code})`, code);
-  }
-  if (!body || !Array.isArray(body.findings) || typeof body.truncated !== 'boolean' || !body.site) throw new WpError('Odpověď nemá formát pluginu WP Audit Reader.', 'bad_envelope');
-  return body as Envelope;
-}
-
 export async function saveConnection(env: Env, siteId: string, baseUrl: string, login: string, password: string, now: number): Promise<void> {
   const base = normalizeBase(baseUrl);
   // Proves the credentials before anything is stored.
   await callTool(base, login, password, 'self-check', {});
+  await store(env, siteId, base, login, 'password', password, null, now);
+}
+
+export async function saveOauthConnection(env: Env, siteId: string, base: string, tokens: WpTokens, now: number): Promise<void> {
+  try {
+    await callMcp(base, tokens.access, 'self-check', {});
+  } catch (e) {
+    await revokeTokens(tokens);
+    throw e;
+  }
+  await store(env, siteId, base, '', 'oauth', JSON.stringify(tokens), iso(now + OAUTH_GRANT_MS), now);
+}
+
+async function store(env: Env, siteId: string, base: string, login: string, auth: Connection['auth'], secret: string, until: string | null, now: number): Promise<void> {
+  const encrypted = await encrypt(env.TOKEN_ENC_KEY, secret);
+  await revokeStored(env, siteId);
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO wp_connections (site_id, base_url, login, password_enc, next_run_at) VALUES (?, ?, ?, ?, ?)
+      `INSERT INTO wp_connections (site_id, base_url, login, password_enc, next_run_at, auth, oauth_until) VALUES (?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (site_id) DO UPDATE SET base_url = excluded.base_url, login = excluded.login, password_enc = excluded.password_enc,
-         next_run_at = excluded.next_run_at, run_id = NULL, fails = 0, last_error = NULL`,
-    ).bind(siteId, base, login, await encrypt(env.TOKEN_ENC_KEY, password), iso(now)),
+         auth = excluded.auth, oauth_until = excluded.oauth_until, next_run_at = excluded.next_run_at, run_id = NULL, fails = 0, last_error = NULL`,
+    ).bind(siteId, base, login, encrypted, iso(now), auth, until),
     env.DB.prepare(`INSERT OR IGNORE INTO sources (id, site_id, kind, name, max_age_min, created_at) VALUES ('wp:' || ?1, ?1, 'wp', 'Audit WordPressu', 2880, ?2)`).bind(siteId, iso(now)),
   ]);
+  await closeIncident(env, `wp-auth:${siteId}`, now);
+}
+
+async function revokeStored(env: Env, siteId: string): Promise<void> {
+  const old = await env.DB.prepare(`SELECT password_enc FROM wp_connections WHERE site_id = ? AND auth = 'oauth'`).bind(siteId).first<{ password_enc: string }>();
+  if (!old) return;
+  // Tokens that cannot be read any more must not block a new connection.
+  const tokens = await decrypt(env.TOKEN_ENC_KEY, old.password_enc).then((v) => JSON.parse(v) as WpTokens, () => null);
+  if (tokens) await revokeTokens(tokens);
+}
+
+async function callConnected(env: Env, c: Connection, tool: string, params: Params, now: number): Promise<Envelope> {
+  const secret = await decrypt(env.TOKEN_ENC_KEY, c.password_enc);
+  if (c.auth === 'password') return callTool(c.base_url, c.login, secret, tool, params);
+  let tokens = JSON.parse(secret) as WpTokens;
+  let stored = c.password_enc;
+  const renew = async () => {
+    tokens = await renewTokens(tokens, now);
+    const next = await encrypt(env.TOKEN_ENC_KEY, JSON.stringify(tokens));
+    // A refresh token works once, so the new one is stored before use. A connection made meanwhile is left alone.
+    await env.DB.prepare('UPDATE wp_connections SET password_enc = ? WHERE site_id = ? AND password_enc = ?').bind(next, c.site_id, stored).run();
+    stored = next;
+  };
+  if (tokens.access_until < now + 60_000) await renew();
+  try {
+    return await callMcp(c.base_url, tokens.access, tool, params);
+  } catch (e) {
+    if (!(e instanceof WpError) || e.status !== 401) throw e;
+    await renew();
+    return callMcp(c.base_url, tokens.access, tool, params);
+  }
+}
+
+const askAgain = (env: Env, siteId: string, name: string, detail: string, now: number) =>
+  openIncident(env, { key: `wp-auth:${siteId}`, siteId, kind: 'wp', title: `${name}: obnov připojení WordPressu`, detail: `${detail} V detailu webu v hubu klikni na Připojit přes WordPress.` }, now);
+
+async function warnExpiring(env: Env, now: number): Promise<void> {
+  const rows = await env.DB.prepare(
+    `SELECT c.site_id, c.oauth_until, s.name FROM wp_connections c JOIN sites s ON s.id = c.site_id
+      WHERE s.active = 1 AND c.oauth_until <= ? AND NOT EXISTS (SELECT 1 FROM incidents i WHERE i.key = 'wp-auth:' || c.site_id AND i.closed_at IS NULL)`,
+  )
+    .bind(iso(now + OAUTH_WARN_MS))
+    .all<{ site_id: string; oauth_until: string; name: string }>();
+  for (const r of rows.results) await askAgain(env, r.site_id, r.name, `Souhlas ve WordPressu platí do ${formatLocal(r.oauth_until, env.TIMEZONE)}.`, now);
 }
 
 export async function deleteConnection(env: Env, siteId: string, now: number): Promise<void> {
+  await revokeStored(env, siteId);
   await env.DB.batch([
     env.DB.prepare('DELETE FROM wp_connections WHERE site_id = ?').bind(siteId),
     env.DB.prepare(`DELETE FROM sources WHERE id = 'wp:' || ?`).bind(siteId),
     env.DB.prepare('DELETE FROM wp_items WHERE site_id = ?').bind(siteId),
     env.DB.prepare('DELETE FROM findings WHERE site_id = ?').bind(siteId),
-    env.DB.prepare(`UPDATE incidents SET closed_at = ? WHERE key IN ('silence:wp:' || ?2, 'wp:' || ?2) AND closed_at IS NULL`).bind(iso(now), siteId),
+    env.DB.prepare(`UPDATE incidents SET closed_at = ? WHERE key IN ('silence:wp:' || ?2, 'wp:' || ?2, 'wp-auth:' || ?2) AND closed_at IS NULL`).bind(iso(now), siteId),
   ]);
 }
 
 /** Runs up to `maxCalls` requests of due audits. An audit continues over several cron runs, one page per request. */
 export async function runWp(env: Env, now: number, maxCalls = 6): Promise<number> {
+  await warnExpiring(env, now);
   let calls = 0;
   const failed = new Set<string>();
   while (calls < maxCalls) {
@@ -149,10 +155,10 @@ async function step(env: Env, c: Connection, now: number): Promise<boolean> {
   const tool = TOOLS[index]!;
   let result: Envelope;
   try {
-    const params: Record<string, string> = {};
-    if (tool.batch) params.batch = String(tool.batch);
+    const params: Params = {};
+    if (tool.batch) params.batch = tool.batch;
     if (cursor) params.cursor = cursor;
-    result = await callTool(c.base_url, c.login, await decrypt(env.TOKEN_ENC_KEY, c.password_enc), tool.name, params);
+    result = await callConnected(env, c, tool.name, params, now);
   } catch (e) {
     const code = e instanceof WpError ? e.code : '';
     const message = `${tool.name}: ${errorText(e)}`;
@@ -162,12 +168,13 @@ async function step(env: Env, c: Connection, now: number): Promise<boolean> {
       await advance(env, c, runId, index, [...skipped, tool.name], now);
       return true;
     }
-    if (fails < MAX_FAILS) {
+    if (code === 'reauth') await askAgain(env, c.site_id, c.site_name, 'Souhlas ve WordPressu už neplatí, audit neběží.', now);
+    if (fails < MAX_FAILS && code !== 'reauth') {
       await env.DB.prepare('UPDATE wp_connections SET run_id = ?, tool_index = ?, page = ?, cursor = ?, skipped = ?, fails = ?, last_error = ? WHERE site_id = ?')
         .bind(runId, index, page, cursor, JSON.stringify(skipped), fails, message, c.site_id)
         .run();
-    } else if (index === 0) {
-      // Nothing works without self-check: give up until tomorrow. The silence check reports a lasting failure.
+    } else if (index === 0 || code === 'reauth') {
+      // Nothing works without self-check or consent: give up until tomorrow. The silence check reports a lasting failure.
       await env.DB.batch([
         env.DB.prepare('UPDATE wp_connections SET run_id = NULL, fails = 0, last_error = ?, next_run_at = ? WHERE site_id = ?').bind(message, iso(now + EVERY_MS), c.site_id),
         env.DB.prepare(`UPDATE sources SET last_error = ? WHERE id = 'wp:' || ?`).bind(message, c.site_id),

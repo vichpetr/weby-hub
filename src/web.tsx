@@ -1,6 +1,6 @@
 import { Hono, type MiddlewareHandler } from 'hono';
 import type { FC } from 'hono/jsx';
-import { account, login } from './account';
+import { account, login, saveFlow, takeFlow } from './account';
 import { authenticate, canEditSite, canSee } from './auth';
 import { CHANNEL_LABEL, PURPOSE_LABEL, type Channel, type Purpose } from './bots';
 import { allSites, listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem, type TrafficDay } from './data';
@@ -10,7 +10,8 @@ import { LIVE_JS, revision } from './live';
 import { createReportSource, receiveReport } from './sources';
 import { field, notFound, ownOrigin, page, type App, type C } from './ui';
 import { duration, errorText, formatLocal, iso } from './util';
-import { deleteConnection, describe, saveConnection, updateWpIncident } from './wp';
+import { deleteConnection, describe, saveConnection, saveOauthConnection, updateWpIncident } from './wp';
+import { finishWpOauth, startWpOauth, type WpFlow } from './wp-client';
 
 const STALE_TICK_MS = 20 * 60_000;
 
@@ -482,6 +483,20 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
           {canEdit && (
             <div class="card">
               <strong>{wp.conn ? 'Změnit připojení' : 'Připojit plugin WP Audit Reader'}</strong>
+              {wp.conn && <p class="mute">{wp.conn.auth === 'oauth' ? `Teď přes OAuth, souhlas platí do ${formatLocal(wp.conn.oauth_until, tz)}.` : `Teď heslem aplikace uživatele ${wp.conn.login}.`}</p>}
+              <p class="mute">
+                V pluginu zapni přístup, přihlášení přes OAuth a mezi další povolené aplikace přidej {new URL(c.env.PUBLIC_URL).host}. Pak tě hub pošle do WordPressu, kde to jako správce potvrdíš. Souhlas platí 90 dní, týden před koncem ti
+                hub napíše.
+              </p>
+              <form class="grid" method="post" action={`/web/${id}/wp/oauth`}>
+                <label>
+                  Adresa WordPressu
+                  <input name="base_url" type="url" required value={wp.conn?.base_url ?? new URL(s.url).origin} />
+                </label>
+                <button class="pri">Připojit přes WordPress</button>
+              </form>
+              <details style="margin-top:12px">
+                <summary>Připojit heslem aplikace</summary>
               <p class="mute">V pluginu zapni přístup i čtecí REST routy. Použij uživatele s rolí audit_reader a jeho heslo aplikace, ne heslo správce.</p>
               <form class="grid" method="post" action={`/web/${id}/wp`}>
                 <label>
@@ -496,8 +511,9 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
                   Heslo aplikace
                   <input name="password" type="password" required autocomplete="new-password" />
                 </label>
-                <button class="pri">Ověřit a uložit</button>
+                <button>Ověřit a uložit</button>
               </form>
+              </details>
               {wp.conn && (
                 <form method="post" action={`/web/${id}/wp/odpojit`} style="margin-top:12px">
                   <button class="sm">Odpojit a smazat nálezy</button>
@@ -594,9 +610,51 @@ web.post('/web/:id/wp', async (c) => {
   }
 });
 
+const wpReturn = (env: App['Bindings'], id: string) => `${env.PUBLIC_URL}/web/${id}/wp/zpet`;
+
+web.post('/web/:id/wp/oauth', async (c) => {
+  const id = c.req.param('id');
+  if (!(await exists(c, id))) return sitePage(c, id);
+  try {
+    const { url, flow } = await startWpOauth(field(await c.req.formData(), 'base_url'), wpReturn(c.env, id), id, c.get('who').email);
+    await saveFlow(c, 'wp', flow);
+    // A page in between, because the CSP does not let a form lead to another site.
+    c.header('Refresh', `0; url=${url}`);
+    return page(
+      c,
+      'Připojení WordPressu',
+      undefined,
+      <>
+        <h1>Pokračuj ve WordPressu</h1>
+        <p>
+          <a href={url} rel="noreferrer">
+            Otevřít {new URL(url).host}
+          </a>
+        </p>
+      </>,
+    );
+  } catch (e) {
+    return sitePage(c, id, { text: `Připojení se nepovedlo: ${errorText(e)}`, error: true });
+  }
+});
+
+web.get('/web/:id/wp/zpet', async (c) => {
+  const id = c.req.param('id');
+  if (!canEditSite(c.get('who'), id)) return notFound(c);
+  const flow = await takeFlow<WpFlow>(c, 'wp');
+  try {
+    const now = Date.now();
+    const tokens = await finishWpOauth(new URL(c.req.url).searchParams, flow, id, c.get('who').email, now);
+    await saveOauthConnection(c.env, id, flow!.base, tokens, now);
+    return c.redirect(`/web/${id}`, 303);
+  } catch (e) {
+    return sitePage(c, id, { text: `Připojení se nepovedlo: ${errorText(e)}`, error: true });
+  }
+});
+
 web.post('/web/:id/wp/odpojit', async (c) => {
   await deleteConnection(c.env, c.req.param('id'), Date.now());
-  return sitePage(c, c.req.param('id'), { text: 'Odpojeno. Heslo aplikace zruš i ve WordPressu.', error: false });
+  return sitePage(c, c.req.param('id'), { text: 'Odpojeno. Pokud web používal heslo aplikace, zruš ho i ve WordPressu.', error: false });
 });
 
 web.post('/web/:id/nalez', async (c) => {
