@@ -6,6 +6,7 @@ import { CHANNEL_LABEL, PURPOSE_LABEL, type Channel, type Purpose } from './bots
 import { listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem } from './data';
 import type { Env } from './env';
 import type { Incident } from './incidents';
+import { LIVE_JS, revision } from './live';
 import { createReportSource, receiveReport } from './sources';
 import { duration, errorText, formatLocal, iso } from './util';
 import { deleteConnection, describe, saveConnection, updateWpIncident } from './wp';
@@ -20,7 +21,7 @@ const CSS = `
 @media (prefers-color-scheme:dark){:root{--bg:#121317;--card:#1C1E24;--ink:#ECEDEF;--mute:#A3A8B3;--line:#33363F;--soft:#282B32;--link:#8FB0FF;--bad:#FF9A92;--warn:#F2B47C;--good:#86CFA2;--badbg:#3A1D1C;--okbg:#17301F;color-scheme:dark}}
 *{box-sizing:border-box}body{margin:0;font:15px/1.5 Inter,system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--bg)}
 a{color:var(--link)}header{background:#16181D;padding:4px 16px;display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center}
-header a{color:#D5D7DC;text-decoration:none;padding:10px 2px;border-bottom:2px solid transparent}header a.on{color:#fff;font-weight:600;border-color:#6E9BFF}header b{color:#fff;margin-right:8px}
+header a{color:#D5D7DC;text-decoration:none;padding:10px 2px;border-bottom:2px solid transparent}header a.on{color:#fff;font-weight:600;border-color:#6E9BFF}header b{color:#fff;margin-right:8px}#live{margin-left:auto;color:#A3A8B3;font-size:13px}#live.off{color:#FF9A92}
 main{max-width:1100px;margin:0 auto;padding:20px 16px 48px}h1{font-size:24px;line-height:1.25;margin:0 0 4px}h2{font-size:18px;margin:28px 0 10px}p{margin:0 0 12px}
 .mute{color:var(--mute);font-size:13px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:12px}
 .sites{display:grid;gap:10px;margin-top:16px}.site{display:grid;grid-template-columns:minmax(180px,1.5fr) repeat(4,minmax(90px,1fr));gap:8px 16px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;color:inherit;text-decoration:none}
@@ -40,7 +41,7 @@ td .st{white-space:nowrap}
 @media (max-width:760px){.site{grid-template-columns:1fr 1fr}.site>:first-child{grid-column:1/-1}}
 `;
 
-const Layout: FC<{ title: string; active?: string; children?: Child }> = ({ title, active, children }) => (
+const Layout: FC<{ title: string; active?: string; live: boolean; children?: Child }> = ({ title, active, live, children }) => (
   <html lang="cs">
     <head>
       <meta charset="utf-8" />
@@ -48,6 +49,7 @@ const Layout: FC<{ title: string; active?: string; children?: Child }> = ({ titl
       <meta name="robots" content="noindex" />
       <title>{title} · Weby hub</title>
       <style>{raw(CSS)}</style>
+      {live && <script src="/live.js" defer />}
     </head>
     <body>
       <header>
@@ -62,16 +64,18 @@ const Layout: FC<{ title: string; active?: string; children?: Child }> = ({ titl
             {label}
           </a>
         ))}
+        {live && <span id="live" />}
       </header>
       <main>{children}</main>
     </body>
   </html>
 );
 
+/** Answers to a form stay as they are: they show messages, and a new token, only once. */
 const page = (c: C, title: string, active: string | undefined, body: Child, status: 200 | 400 | 404 = 200) =>
   c.html(
     html`<!doctype html>${(
-      <Layout title={title} active={active}>
+      <Layout title={title} active={active} live={status === 200 && c.req.method === 'GET'}>
         {body}
       </Layout>
     )}`,
@@ -81,7 +85,17 @@ const page = (c: C, title: string, active: string | undefined, body: Child, stat
 const num = (n: number) => n.toLocaleString('cs-CZ');
 /** Rounded down, so a site with an outage never shows 100 %. */
 const pct = (v: number) => `${(Math.floor(v * 1000) / 10).toLocaleString('cs-CZ')} %`;
-const ago = (at: string | null, now: number) => (at ? `před ${duration(at, now)}` : 'zatím nikdy');
+const Ago: FC<{ at: string | null; now: number }> = ({ at, now }) =>
+  at ? (
+    <>
+      před{' '}
+      <time datetime={at} data-ago="">
+        {duration(at, now)}
+      </time>
+    </>
+  ) : (
+    <>zatím nikdy</>
+  );
 
 function siteState(s: SiteView): [cls: string, label: string] {
   if (!s.active) return ['mute', 'Nesleduje se'];
@@ -161,7 +175,7 @@ export const web = new Hono<App>();
 
 web.use(async (c, next) => {
   await next();
-  c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
+  c.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'");
   c.header('X-Content-Type-Options', 'nosniff');
   c.header('Referrer-Policy', 'same-origin');
   c.header('Cache-Control', 'no-store');
@@ -189,6 +203,10 @@ web.use(async (c, next) => {
   await next();
 });
 
+web.get('/live.js', (c) => c.body(LIVE_JS, 200, { 'content-type': 'text/javascript; charset=utf-8' }));
+
+web.get('/live', async (c) => c.json({ rev: await revision(c.env) }));
+
 web.get('/', async (c) => {
   const now = Date.now();
   const sites = await listSites(c.env, now);
@@ -202,7 +220,7 @@ web.get('/', async (c) => {
     <>
       <h1>{down ? `Neodpovídá webů: ${down}` : last ? 'Všechny weby odpovídají' : 'Čeká se na první kontrolu'}</h1>
       <p class="mute">
-        Sledovaných webů: {active.length}. Poslední kontrola {ago(last, now)}.
+        Sledovaných webů: {active.length}. Poslední kontrola <Ago at={last} now={now} />.
       </p>
       <div class="sites">
         {sites.map((s) => {
@@ -258,7 +276,11 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
         <span class={`st ${cls}`}>{label}</span>{' '}
         <span class="mute">
           {s.last_error ? `${s.last_error}, ` : ''}
-          {s.last_check_at ? `kontrola ${ago(s.last_check_at, now)}` : ''}
+          {s.last_check_at && (
+            <>
+              kontrola <Ago at={s.last_check_at} now={now} />
+            </>
+          )}
           {s.last_ms !== null ? `, odezva ${num(s.last_ms)} ms` : ''}
           {s.uptime30 !== null ? `, dostupnost za 30 dní ${pct(s.uptime30)}` : ''}
         </span>
@@ -349,7 +371,13 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
               </strong>
               {wp.conn.core_update && <p class="warn">Je k dispozici WordPress {wp.conn.core_update}.</p>}
               <p class="mute">
-                {wp.conn.run_id ? `Právě běží audit, krok ${wp.conn.tool_index + 1} z 12.` : `Poslední audit ${ago(wp.conn.last_run_at, now)}, další ${formatLocal(wp.conn.next_run_at, tz)}.`} Plugin WP Audit
+                {wp.conn.run_id ? (
+                  `Právě běží audit, krok ${wp.conn.tool_index + 1} z 12.`
+                ) : (
+                  <>
+                    Poslední audit <Ago at={wp.conn.last_run_at} now={now} />, další {formatLocal(wp.conn.next_run_at, tz)}.
+                  </>
+                )} Plugin WP Audit
                 Reader {wp.conn.plugin_version ?? '–'}.
               </p>
               {skipped.length > 0 && <p class="warn">Nezkontrolováno úplně: {skipped.join(', ')}.</p>}
@@ -530,7 +558,7 @@ web.get('/wordpress', async (c) => {
               </td>
               <td>{w.php_version ?? '–'}</td>
               <td>
-                {w.connected ? ago(w.last_run_at, now) : '–'}
+                {w.connected ? <Ago at={w.last_run_at} now={now} /> : '–'}
                 {w.last_error && <span class="k bad">{w.last_error}</span>}
               </td>
             </tr>
@@ -598,7 +626,11 @@ async function settingsPage(c: C, note?: { token?: string; error?: string }) {
                   {s.last_error && <span class="k bad">{s.last_error}</span>}
                 </td>
                 <td>
-                  <span class={`st ${silent || s.status === 'fail' ? 'bad' : s.status === 'warn' ? 'warn' : s.last_ok_at ? 'good' : 'mute'}`}>{ago(s.last_ok_at, now)}</span>
+                  <span class={`st ${silent || s.status === 'fail' ? 'bad' : s.status === 'warn' ? 'warn' : s.last_ok_at ? 'good' : 'mute'}`}>
+                    <span>
+                      <Ago at={s.last_ok_at} now={now} />
+                    </span>
+                  </span>
                 </td>
                 <td>{s.max_age_min >= 120 ? `${Math.round(s.max_age_min / 60)} h` : `${s.max_age_min} min`}</td>
                 <td class="n">

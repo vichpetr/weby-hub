@@ -15,6 +15,8 @@ Přehled a hlídání webů ve správě. Jeden Cloudflare Worker (Hono, D1) na `
 
 Do sledovaných webů hub nic nezapisuje a nepřidává žádný skript.
 
+Otevřená stránka se sama obnovuje (`src/live.ts`): každých 30 s se zeptá, jestli se něco změnilo, a jen tehdy načte nový obsah. Na pozadí a při vyplňování formuláře čeká.
+
 ## Limity
 
 - Hub běží na Cloudflare, stejně jako většina sledovaných webů. Velký výpadek Cloudflare proto nenahlásí. `/healthz` vrací 503, když cron 20 minut neběžel nebo se ještě nerozběhl; má ho hlídat něco mimo Cloudflare.
@@ -46,7 +48,7 @@ Doména `petrvich.work` musí mít zapnuté Cloudflare Email Sending (plánovač
 
 - Celou aplikaci chrání Cloudflare Access, pravidlo pouští jen správce. Aplikace podpis přihlášení, příjemce i e-mail ověřuje znovu a bez nastavení nepustí nikoho.
 - Veřejné jsou jen `/healthz` (běží / neběží a čas posledního běhu) a `/api/report` (vyžaduje token, v databázi je jen jeho otisk).
-- Formuláře přijímají jen požadavky z vlastní domény, stránky mají přísnou CSP bez skriptů.
+- Formuláře přijímají jen požadavky z vlastní domény, stránky mají přísnou CSP, která povolí jen vlastní skript `/live.js`.
 - Hesla aplikací z WordPressu jsou šifrovaná (AES-GCM) a neposílají se na přesměrované adresy.
 - Hub do sledovaných webů nic nezapisuje.
 
