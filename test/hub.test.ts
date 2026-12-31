@@ -4,6 +4,7 @@ import { authenticate } from '../src/access';
 import { classifyBot, classifyReferrer } from '../src/bots';
 import type { Env } from '../src/env';
 import { tick } from '../src/index';
+import { LIVE_JS, revision } from '../src/live';
 import { mailIncidents, mailSummary } from '../src/notify';
 import { createReportSource, receiveReport, runSilence } from '../src/sources';
 import { runTraffic, summarize, trafficQuery } from '../src/traffic';
@@ -304,7 +305,7 @@ describe('access', () => {
     expect(await auth(undefined, env)).toEqual({ status: 503 });
   });
   it('protects every page and refuses posts from another origin', async () => {
-    for (const p of ['/', '/web/auta', '/wordpress', '/problemy', '/nastaveni']) expect((await web.request(`https://weby.petrvich.work${p}`, {}, env)).status).toBe(503);
+    for (const p of ['/', '/web/auta', '/wordpress', '/problemy', '/nastaveni', '/live', '/live.js']) expect((await web.request(`https://weby.petrvich.work${p}`, {}, env)).status).toBe(503);
     const post = (origin: string) => web.request('http://localhost/web/auta/nastaveni', { method: 'POST', headers: { origin }, body: new URLSearchParams({ url: 'https://auta.petrvich.work', active: '0' }) }, env);
     expect((await post('https://zly.cz')).status).toBe(403);
     expect(one("SELECT active FROM sites WHERE id = 'auta'").active).toBe(1);
@@ -322,6 +323,32 @@ describe('pages and cron', () => {
       expect(await r.text()).not.toContain('<script>');
     }
     expect((await web.request('http://localhost/web/neni', {}, env)).status).toBe(404);
+  });
+  it('changes the revision only when shown data changes', async () => {
+    const start = await revision(env);
+    db.raw.exec("INSERT INTO meta (key, value) VALUES ('last_tick', 'x')");
+    expect(await revision(env)).toBe(start);
+    const seen = new Set([start]);
+    for (const sql of [
+      "UPDATE sites SET last_check_at = '2026-12-31T10:15:00Z', last_ok = 1 WHERE id = 'auta'",
+      "UPDATE sources SET last_error = 'x' WHERE id = 'traffic:auta'",
+      "INSERT INTO incidents (id, key, site_id, kind, title, opened_at) VALUES ('1', 'k', 'auta', 'down', 't', '2026-12-31T10:00:00Z')",
+      "UPDATE incidents SET closed_at = '2026-12-31T10:20:00Z'",
+    ]) {
+      db.raw.exec(sql);
+      seen.add(await revision(env));
+    }
+    expect(seen.size).toBe(5);
+  });
+  it('refreshes read pages but not answers to a form', async () => {
+    expect(() => new Function(LIVE_JS)).not.toThrow();
+    const settings = await (await web.request('http://localhost/nastaveni', {}, env)).text();
+    expect(settings).toContain('src="/live.js"');
+    expect(settings).toContain(`data-rev="${await revision(env)}"`);
+    const r = await web.request('http://localhost/nastaveni/zdroj', { method: 'POST', headers: { origin: 'http://localhost' }, body: new URLSearchParams({ name: 'Záloha', hours: '2' }) }, env);
+    const answer = await r.text();
+    expect(answer).toContain('whb_');
+    expect(answer).not.toContain('live.js');
   });
   it('health turns red when the cron stops', async () => {
     const health = async () => (await web.request('https://weby.petrvich.work/healthz', {}, env)).status;
