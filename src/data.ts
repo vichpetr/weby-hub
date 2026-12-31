@@ -20,6 +20,9 @@ export interface SiteView {
   days7: number;
   visitsPrev: number | null;
   daysPrev: number;
+  /** Set only when every loaded day could be split. */
+  humans7: number | null;
+  humansPrev: number | null;
   ai7: number | null;
   open: number;
   wp: number;
@@ -38,6 +41,8 @@ export async function listSites(env: Env, now: number, id: string | null = null)
        (SELECT COUNT(*) FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?2) AS days7,
        (SELECT SUM(visits) FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?3 AND t.day < ?2) AS visitsPrev,
        (SELECT COUNT(*) FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?3 AND t.day < ?2) AS daysPrev,
+       (SELECT CASE WHEN COUNT(visits_human) = COUNT(*) THEN SUM(visits_human) END FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?2) AS humans7,
+       (SELECT CASE WHEN COUNT(visits_human) = COUNT(*) THEN SUM(visits_human) END FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?3 AND t.day < ?2) AS humansPrev,
        (SELECT SUM(requests) FROM bots_daily b WHERE b.site_id = s.id AND b.day >= ?2 AND b.purpose <> 'search') AS ai7,
        (SELECT COUNT(*) FROM incidents i WHERE i.site_id = s.id AND i.closed_at IS NULL) AS open,
        EXISTS (SELECT 1 FROM wp_connections w WHERE w.site_id = s.id) AS wp,
@@ -56,10 +61,18 @@ export async function listIncidents(env: Env, siteId: string | null, limit: numb
   return rows.results;
 }
 
+export interface TrafficDay {
+  day: string;
+  visits: number;
+  human: number | null;
+  cz: number | null;
+  masked: number | null;
+}
+
 export async function siteTraffic(env: Env, siteId: string, now: number) {
   const from = dayAgo(now, 30);
   const [days, bots, refs] = await Promise.all([
-    env.DB.prepare('SELECT day, visits, requests FROM traffic_daily WHERE site_id = ? AND day >= ? ORDER BY day').bind(siteId, from).all<{ day: string; visits: number; requests: number }>(),
+    env.DB.prepare('SELECT day, visits, visits_human AS human, visits_human_cz AS cz, visits_masked AS masked FROM traffic_daily WHERE site_id = ? AND day >= ? ORDER BY day').bind(siteId, from).all<TrafficDay>(),
     env.DB.prepare('SELECT bot, purpose, SUM(requests) AS n FROM bots_daily WHERE site_id = ? AND day >= ? GROUP BY bot ORDER BY n DESC').bind(siteId, from).all<{ bot: string; purpose: string; n: number }>(),
     env.DB.prepare('SELECT host, channel, SUM(visits) AS n FROM referrals_daily WHERE site_id = ? AND day >= ? GROUP BY host ORDER BY n DESC').bind(siteId, from).all<{ host: string; channel: string; n: number }>(),
   ]);

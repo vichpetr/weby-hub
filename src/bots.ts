@@ -41,6 +41,18 @@ export function classifyBot(userAgent: string): { bot: string; purpose: Purpose 
   return hit ? { bot: hit[0], purpose: hit[1] } : null;
 }
 
+// Other programs that say what they are. "Cubot" is a phone.
+const PROGRAM = /(?<!cu)bot|crawl|spider|slurp|preview|fetch|scan|monitor|headless|lighthouse|inspectiontool|googleother|facebookexternal|python|curl|wget|https?:/i;
+
+/** True when the visitor does not even claim to be an ordinary browser. */
+export const isDeclaredBot = (userAgent: string): boolean => !userAgent.startsWith('Mozilla/5.0 (') || PROGRAM.test(userAgent) || classifyBot(userAgent) !== null;
+
+/** Chrome and Firefox update themselves and number their versions almost alike. Samsung's browser lags behind on purpose. */
+export function browserVersion(userAgent: string): number | null {
+  const hit = /SamsungBrowser/.test(userAgent) ? null : /(?:Chrome|CriOS|Firefox|FxiOS)\/(\d+)/.exec(userAgent);
+  return hit ? Number(hit[1]) : null;
+}
+
 export type Channel = 'ai' | 'search' | 'social' | 'link' | 'direct';
 
 export const CHANNEL_LABEL: Record<Channel, string> = {

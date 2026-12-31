@@ -8,7 +8,7 @@ Přehled a hlídání webů ve správě. Jeden Cloudflare Worker (Hono, D1) na `
 |---|---|---|
 | Dostupnost: HTTP kontrola, druhý pokus po 8 s, volitelně text na stránce | 15 min | `src/uptime.ts` |
 | Ticho: zdroj přestal posílat data | 15 min | `src/sources.ts` |
-| Návštěvnost, zdroje návštěv a AI roboti z Cloudflare GraphQL (posledních 7 dní se doplní samo) | denně | `src/traffic.ts`, `src/bots.ts` |
+| Návštěvnost s odhadem lidí a robotů, zdroje návštěv a AI roboti z Cloudflare GraphQL (posledních 7 dní se doplní samo) | denně | `src/traffic.ts`, `src/bots.ts` |
 | Audit WordPressu přes čtecí REST routy pluginu [wp-audit-reader](https://github.com/vichpetr/wp-audit-reader) | denně, po částech | `src/wp.ts` |
 | Hlášení vlastních aplikací a úloh, `POST /api/report` | podle aplikace | `src/sources.ts` |
 | E-mail při problému, po vyřešení a denní souhrn od 7:00 | 5 min | `src/notify.ts` |
@@ -20,7 +20,7 @@ Otevřená stránka se sama obnovuje (`src/live.ts`): každých 30 s se zeptá, 
 ## Limity
 
 - Hub běží na Cloudflare, stejně jako většina sledovaných webů. Velký výpadek Cloudflare proto nenahlásí. `/healthz` vrací 503, když cron 20 minut neběžel nebo se ještě nerozběhl; má ho hlídat něco mimo Cloudflare.
-- Roboti se poznávají podle user agentu, který jde podvrhnout. Návštěvy měří Cloudflare včetně robotů.
+- Roboti se poznávají podle user agentu, který jde podvrhnout. Počet lidí je odhad: aktuální prohlížeč, který kromě stránky načetl i její skripty nebo styly. Robot s opravdovým prohlížečem se počítá mezi lidi, člověk se stránkou uloženou v prohlížeči může chybět.
 - Zdroje návštěv poskytuje Cloudflare jen u placených tarifů zóny. U zón na tarifu Free hub ukáže jen návštěvnost a roboty.
 - Návštěva z AI asistentů bez hlavičky Referer se počítá jako „Přímo nebo neznámo“.
 
@@ -51,6 +51,7 @@ Doména `petrvich.work` musí mít zapnuté Cloudflare Email Sending (plánovač
 - Formuláře přijímají jen požadavky z vlastní domény, stránky mají přísnou CSP, která povolí jen vlastní skript `/live.js`.
 - Hesla aplikací z WordPressu jsou šifrovaná (AES-GCM) a neposílají se na přesměrované adresy.
 - Hub do sledovaných webů nic nezapisuje.
+- IP adresy návštěvníků z Cloudflare hub použije jen při výpočtu k rozlišení lidí a robotů. Do databáze ani do logu se neukládají.
 
 ## Připojení WordPressu
 
