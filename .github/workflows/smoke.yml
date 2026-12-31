@@ -1,0 +1,30 @@
+# Nasazuje Cloudflare (Workers Builds). Po úspěšném nasazení main ověří běžící aplikaci.
+name: Smoke test (produkce)
+on:
+  check_run:
+    types: [completed]
+  workflow_dispatch:
+permissions: {}
+env:
+  APP_URL: https://weby.petrvich.work
+jobs:
+  smoke:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.check_run.name == 'Workers Builds: weby-hub' &&
+      github.event.check_run.conclusion == 'success' &&
+      github.event.check_run.check_suite.head_branch == 'main')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Aplikace běží a vidí databázi
+        run: |
+          for i in $(seq 1 20); do
+            body=$(curl -sS -m 10 "$APP_URL/healthz") && echo "$body" | grep -q '"db":true' && { echo "$body"; exit 0; }
+            sleep 15
+          done
+          echo "Smoke test selhal"; exit 1
+      - name: Bez přihlášení se nikdo nedostane dovnitř
+        run: |
+          code=$(curl -s -m 10 -o /dev/null -w '%{http_code}' "$APP_URL/")
+          case "$code" in 302|401|403) echo "HTTP $code" ;; *) echo "Úvodní stránka vrací bez přihlášení HTTP $code"; exit 1 ;; esac

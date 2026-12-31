@@ -15,5 +15,5 @@ Cloudflare Worker (Hono, D1) that watches the websites Petr manages. Features, s
 
 - Tasks: Notion, Aplikace → Weby hub
 - Stack: TypeScript, Hono, Cloudflare Workers, D1
-- Delivery: direct (merge to `main` deploys to production)
+- Delivery: direct (merge to `main` deploys to production through Cloudflare Workers Builds)
 - Checks: `npm test`, `npm run typecheck`, gitleaks in CI
