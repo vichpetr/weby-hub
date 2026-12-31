@@ -23,15 +23,20 @@ Do sledovaných webů hub nic nezapisuje a nepřidává žádný skript.
 
 ## Nasazení
 
-Merge do `main` spustí migrace a nasazení (`.github/workflows/deploy.yml`). Databáze D1 a Cloudflare Access už existují.
+Nasazuje Cloudflare (Workers Builds, Worker `weby-hub` napojený na toto repo). Merge do `main` spustí testy (`npm run build`), migrace D1 a nasazení (`npm run deploy`). Po úspěchu GitHub ověří běžící aplikaci (`.github/workflows/smoke.yml`). Databáze D1 a Cloudflare Access už existují.
 
-V GitHubu v prostředí `production` musí být secrets:
+Nastavení v Cloudflare u Workeru `weby-hub`:
+
+- **Settings → Build:** build command `npm run build`, deploy command `npm run deploy`.
+- **API token buildu** (`weby-hub build token`) potřebuje k výchozím oprávněním navíc **Account → D1 → Edit**, jinak migrace selžou.
+- **Settings → Variables and Secrets**, typ Secret:
 
 | Secret | Obsah |
 |---|---|
-| `CLOUDFLARE_API_TOKEN` | nasazovací token hlavního účtu: Workers Scripts Edit, D1 Edit, Workers Routes Edit a DNS Edit pro `petrvich.work` |
 | `CF_ANALYTICS_TOKEN` | jen **Zone → Analytics → Read** pro zóny ve třech účtech se sledovanými weby (hlavní, bru-tech, Plan and Pan) |
 | `TOKEN_ENC_KEY` | `openssl rand -hex 32`, ulož i do 1Password; bez něj se uložená hesla WordPressu nedají přečíst |
+
+Bez obou secrets se nasazení zastaví.
 
 Doména `petrvich.work` musí mít zapnuté Cloudflare Email Sending (plánovač příspěvků ji už používá).
 
