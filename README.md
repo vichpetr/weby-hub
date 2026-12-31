@@ -9,6 +9,7 @@ Přehled a hlídání webů ve správě. Jeden Cloudflare Worker (Hono, D1) na `
 | Dostupnost: HTTP kontrola, druhý pokus po 8 s, volitelně text na stránce | 15 min | `src/uptime.ts` |
 | Ticho: zdroj přestal posílat data | 15 min | `src/sources.ts` |
 | Návštěvnost s odhadem lidí a robotů, zdroje návštěv a AI roboti z Cloudflare GraphQL (posledních 7 dní se doplní samo) | denně | `src/traffic.ts`, `src/bots.ts` |
+| Hledané výrazy ze Search Console a zdroje návštěv z Google Analytics (nepovinné, posledních 28 dní) | denně | `src/google.ts` |
 | Audit WordPressu přes čtecí REST routy pluginu [wp-audit-reader](https://github.com/vichpetr/wp-audit-reader) | denně, po částech | `src/wp.ts` |
 | Hlášení vlastních aplikací a úloh, `POST /api/report` | podle aplikace | `src/sources.ts` |
 | E-mail při problému, po vyřešení a denní souhrn od 7:00 | 5 min | `src/notify.ts` |
@@ -21,7 +22,8 @@ Otevřená stránka se sama obnovuje (`src/live.ts`): každých 30 s se zeptá, 
 
 - Hub běží na Cloudflare, stejně jako většina sledovaných webů. Velký výpadek Cloudflare proto nenahlásí. `/healthz` vrací 503, když cron 20 minut neběžel nebo se ještě nerozběhl; má ho hlídat něco mimo Cloudflare.
 - Roboti se poznávají podle user agentu, který jde podvrhnout. Počet lidí je odhad: aktuální prohlížeč, který kromě stránky načetl i její skripty nebo styly. Robot s opravdovým prohlížečem se počítá mezi lidi, člověk se stránkou uloženou v prohlížeči může chybět.
-- Zdroje návštěv poskytuje Cloudflare jen u placených tarifů zóny. U zón na tarifu Free hub ukáže jen návštěvnost a roboty.
+- Zdroje návštěv poskytuje Cloudflare jen u placených tarifů zóny. U zón na tarifu Free je ukáže jen Google Analytics, a to pouze za lidi, kteří povolili měření.
+- Search Console má data se zpožděním asi dvou dnů a vzácné výrazy neukazuje.
 - Návštěva z AI asistentů bez hlavičky Referer se počítá jako „Přímo nebo neznámo“.
 
 ## Nasazení
@@ -40,7 +42,16 @@ Nastavení v Cloudflare u Workeru `weby-hub`:
 | `CF_ANALYTICS_TOKEN` | jen **Zone → Analytics → Read** pro zóny ve třech účtech se sledovanými weby (hlavní, bru-tech, Plan and Pan) |
 | `TOKEN_ENC_KEY` | `openssl rand -hex 32`, ulož i do 1Password; bez něj se uložená hesla WordPressu nedají přečíst |
 
-Bez obou secrets se nasazení zastaví.
+| `GOOGLE_SA_KEY` | nepovinné: celý obsah JSON klíče servisního účtu Googlu |
+
+Bez prvních dvou secrets se nasazení zastaví.
+
+### Google
+
+1. V projektu Google Cloud, kde je servisní účet, zapni **Google Search Console API** a **Google Analytics Data API**.
+2. Servisnímu účtu (jeho e-mail) dej v Search Console u každého webu přístup alespoň **Omezený** a v Google Analytics roli **Čtenář**.
+3. Vlož jeho JSON klíč jako secret `GOOGLE_SA_KEY`.
+4. U webů s Google Analytics doplň v Nastavení webu číslo služby (jen číslice, ne měřicí ID `G-…`). Službu v Search Console si hub najde podle domény.
 
 Doména `petrvich.work` musí mít zapnuté Cloudflare Email Sending (plánovač příspěvků ji už používá).
 

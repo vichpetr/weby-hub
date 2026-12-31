@@ -6,6 +6,7 @@ import { CHANNEL_LABEL, PURPOSE_LABEL, type Channel, type Purpose } from './bots
 import { listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem, type TrafficDay } from './data';
 import type { Env } from './env';
 import type { Incident } from './incidents';
+import { siteGoogle, type GoogleStats, type SourceRow } from './google';
 import { LIVE_JS, revision } from './live';
 import { createReportSource, receiveReport } from './sources';
 import { duration, errorText, formatLocal, iso } from './util';
@@ -310,15 +311,91 @@ web.get('/', async (c) => {
   );
 });
 
+const Sources: FC<{ rows: SourceRow[]; analytics: boolean; property: string | null; connected: boolean; error: string | null }> = ({ rows, analytics, property, connected, error }) => {
+  const channels = new Map<Channel, number>();
+  for (const r of rows) channels.set(r.channel, (channels.get(r.channel) ?? 0) + r.n);
+  return (
+    <div class="card">
+      <strong>Zdroje návštěv</strong>
+      {rows.length > 0 ? (
+        <table>
+          {[...channels].sort((a, b) => b[1] - a[1]).map(([ch, n]) => (
+            <tr>
+              <td>
+                {CHANNEL_LABEL[ch]}
+                <span class="k">
+                  {rows
+                    .filter((r) => r.channel === ch && r.host)
+                    .slice(0, 4)
+                    .map((r) => `${r.host} (${num(r.n)})`)
+                    .join(', ')}
+                </span>
+              </td>
+              <td class="n">{num(n)}</td>
+            </tr>
+          ))}
+        </table>
+      ) : (
+        <p class="mute">
+          {!property
+            ? 'Zdroje umí ukázat Google Analytics. Pokud ho web má, doplň číslo služby v Nastavení webu.'
+            : analytics
+              ? 'Za posledních 28 dní žádná měřená návštěva.'
+              : connected
+                ? 'Čeká na data z Google Analytics.'
+                : 'Google zatím není připojený.'}
+        </p>
+      )}
+      {analytics && <span class="mute">Google Analytics za 28 dní. Jen lidé, kteří povolili měření, proto čti hlavně poměr zdrojů.</span>}
+      {error && <p class="bad">Google Analytics: {error}</p>}
+    </div>
+  );
+};
+
+const Search: FC<{ stats: GoogleStats['search']; connected: boolean; error: string | null }> = ({ stats, connected, error }) => (
+  <div class="card">
+    <strong>Hledání v Googlu</strong>
+    {stats ? (
+      <>
+        <p class="mute">
+          Za 28 dní {num(stats.clicks)} kliknutí z {num(stats.impressions)} zobrazení.
+        </p>
+        {stats.queries.length > 0 && (
+          <table>
+            <tr>
+              <th>Hledaný výraz</th>
+              <th class="n">Kliknutí</th>
+              <th class="n">Pozice</th>
+            </tr>
+            {stats.queries.map((q) => (
+              <tr>
+                <td>
+                  {q.query}
+                  <span class="k">zobrazení {num(q.impressions)}</span>
+                </td>
+                <td class="n">{num(q.clicks)}</td>
+                <td class="n">{num(q.position)}</td>
+              </tr>
+            ))}
+          </table>
+        )}
+        <span class="mute">Search Console, poslední dva dny chybí. Vzácné výrazy Google neukazuje.</span>
+      </>
+    ) : (
+      !error && <p class="mute">{connected ? 'Čeká na data ze Search Console.' : 'Google zatím není připojený.'}</p>
+    )}
+    {error && <p class="mute">Search Console: {error}</p>}
+  </div>
+);
+
 async function sitePage(c: C, id: string, message?: { text: string; error: boolean }) {
   const now = Date.now();
   const tz = c.env.TIMEZONE;
   const [s] = await listSites(c.env, now, id);
   if (!s) return page(c, 'Nenalezeno', undefined, <h1>Tenhle web tu není</h1>, 404);
-  const [incidents, traffic, wp] = await Promise.all([listIncidents(c.env, id, 10), siteTraffic(c.env, id, now), siteWp(c.env, id)]);
+  const [incidents, traffic, wp, google] = await Promise.all([listIncidents(c.env, id, 10), siteTraffic(c.env, id, now), siteWp(c.env, id), siteGoogle(c.env, id)]);
   const [cls, label] = siteState(s);
-  const channels = new Map<string, number>();
-  for (const r of traffic.refs) channels.set(r.channel, (channels.get(r.channel) ?? 0) + r.n);
+  const connected = !!c.env.GOOGLE_SA_KEY;
   const skipped = wp.conn ? (JSON.parse(wp.conn.last_skipped) as string[]) : [];
   return page(
     c,
@@ -364,47 +441,30 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
         <>
           <h2>Návštěvnost za 30 dní</h2>
           <Visits days={traffic.days} />
-          <div class="two">
-            <div class="card">
-              <strong>Odkud lidé chodí</strong>
-              {traffic.refs.length === 0 && <p class="mute">Žádná data. Na tarifu Free Cloudflare zdroje návštěv neposkytuje.</p>}
-              <table>
-                {[...channels].sort((a, b) => b[1] - a[1]).map(([ch, n]) => (
-                  <tr>
-                    <td>
-                      {CHANNEL_LABEL[ch as Channel]}
-                      <span class="k">
-                        {traffic.refs
-                          .filter((r) => r.channel === ch && r.host)
-                          .slice(0, 4)
-                          .map((r) => `${r.host} (${num(r.n)})`)
-                          .join(', ')}
-                      </span>
-                    </td>
-                    <td class="n">{num(n)}</td>
-                  </tr>
-                ))}
-              </table>
-            </div>
-            <div class="card">
-              <strong>Kteří roboti web čtou</strong>
-              {traffic.bots.length === 0 && <p class="mute">Žádný známý robot.</p>}
-              <table>
-                {traffic.bots.map((b) => (
-                  <tr>
-                    <td>
-                      {b.bot}
-                      <span class="k">{PURPOSE_LABEL[b.purpose as Purpose]}</span>
-                    </td>
-                    <td class="n">{num(b.n)}</td>
-                  </tr>
-                ))}
-              </table>
-              <span class="mute">Podle názvu, kterým se robot sám představí.</span>
-            </div>
+          <div class="card">
+            <strong>Kteří roboti web čtou</strong>
+            {traffic.bots.length === 0 && <p class="mute">Žádný známý robot.</p>}
+            <table>
+              {traffic.bots.map((b) => (
+                <tr>
+                  <td>
+                    {b.bot}
+                    <span class="k">{PURPOSE_LABEL[b.purpose as Purpose]}</span>
+                  </td>
+                  <td class="n">{num(b.n)}</td>
+                </tr>
+              ))}
+            </table>
+            <span class="mute">Podle názvu, kterým se robot sám představí.</span>
           </div>
         </>
       )}
+
+      <h2>Odkud lidé chodí</h2>
+      <div class="two">
+        <Sources rows={google?.sources ?? traffic.refs} analytics={!!google?.sources} property={s.ga_property} connected={connected} error={google?.sources_error ?? null} />
+        <Search stats={google?.search ?? null} connected={connected} error={google?.search_error ?? null} />
+      </div>
 
       {(s.platform === 'wordpress' || wp.conn) && (
         <>
@@ -501,6 +561,10 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
           <input name="expect_text" value={s.expect_text ?? ''} placeholder="nepovinné" />
         </label>
         <label>
+          Číslo služby Google Analytics
+          <input name="ga_property" inputmode="numeric" pattern="[0-9]+" value={s.ga_property ?? ''} placeholder="nepovinné, Správce → Podrobnosti služby" />
+        </label>
+        <label>
           Sledování
           <select name="active">
             <option value="1" selected={!!s.active}>
@@ -538,7 +602,14 @@ web.post('/web/:id/nastaveni', async (c) => {
   const form = await c.req.formData();
   try {
     const active = field(form, 'active') === '1' ? 1 : 0;
-    const stmts = [c.env.DB.prepare('UPDATE sites SET url = ?, expect_text = ?, active = ? WHERE id = ?').bind(httpsUrl(field(form, 'url')), field(form, 'expect_text') || null, active, id)];
+    const url = httpsUrl(field(form, 'url'));
+    const ga = field(form, 'ga_property') || null;
+    if (ga && !/^\d{1,15}$/.test(ga)) throw new Error('Číslo služby Google Analytics má jen číslice, měřicí ID G-… sem nepatří.');
+    const stmts = [
+      // The old numbers belong to the old address or property, so they go before the change is saved.
+      c.env.DB.prepare('DELETE FROM google_stats WHERE site_id = ?1 AND NOT EXISTS (SELECT 1 FROM sites WHERE id = ?1 AND url = ?2 AND ga_property IS ?3)').bind(id, url, ga),
+      c.env.DB.prepare('UPDATE sites SET url = ?, expect_text = ?, active = ?, ga_property = ? WHERE id = ?').bind(url, field(form, 'expect_text') || null, active, ga, id),
+    ];
     // Nothing would ever close the incidents of a site that is no longer watched.
     if (!active) stmts.push(c.env.DB.prepare('UPDATE incidents SET closed_at = ?1, close_mail_at = ?1, open_mail_at = COALESCE(open_mail_at, ?1) WHERE site_id = ?2 AND closed_at IS NULL').bind(iso(Date.now()), id));
     await c.env.DB.batch(stmts);

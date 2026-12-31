@@ -9,6 +9,7 @@ export async function revision(env: Env): Promise<string> {
     `SELECT (SELECT group_concat(id || active || COALESCE(last_check_at, '') || COALESCE(last_ok, '')) FROM sites) AS sites,
             (SELECT group_concat(id || COALESCE(last_ok_at, '') || COALESCE(status, '') || COALESCE(message, '') || COALESCE(last_error, '')) FROM sources) AS sources,
             (SELECT group_concat(site_id || tool_index || COALESCE(last_run_at, '') || COALESCE(last_error, '')) FROM wp_connections) AS wp,
+            (SELECT group_concat(site_id || COALESCE(loaded_at, '')) FROM google_stats) AS google,
             (SELECT COUNT(*) || MAX(opened_at) || COALESCE(MAX(closed_at), '') || COUNT(closed_at) FROM incidents) AS incidents`,
   ).first();
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(JSON.stringify(row)));

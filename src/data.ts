@@ -1,4 +1,5 @@
 import type { Env } from './env';
+import type { SourceRow } from './google';
 import type { Incident } from './incidents';
 import { iso } from './util';
 
@@ -8,6 +9,7 @@ export interface SiteView {
   url: string;
   platform: string;
   notion_url: string | null;
+  ga_property: string | null;
   expect_text: string | null;
   active: number;
   last_check_at: string | null;
@@ -35,7 +37,7 @@ const dayAgo = (now: number, n: number) => iso(now - n * 864e5).slice(0, 10);
 
 export async function listSites(env: Env, now: number, id: string | null = null): Promise<SiteView[]> {
   const rows = await env.DB.prepare(
-    `SELECT s.id, s.name, s.url, s.platform, s.notion_url, s.expect_text, s.active, s.last_check_at, s.last_ok, s.last_status, s.last_ms, s.last_error,
+    `SELECT s.id, s.name, s.url, s.platform, s.notion_url, s.ga_property, s.expect_text, s.active, s.last_check_at, s.last_ok, s.last_status, s.last_ms, s.last_error,
        (SELECT AVG(ok) FROM checks c WHERE c.site_id = s.id AND c.at >= ?1) AS uptime30,
        (SELECT SUM(visits) FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?2) AS visits7,
        (SELECT COUNT(*) FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?2) AS days7,
@@ -74,7 +76,7 @@ export async function siteTraffic(env: Env, siteId: string, now: number) {
   const [days, bots, refs] = await Promise.all([
     env.DB.prepare('SELECT day, visits, visits_human AS human, visits_human_cz AS cz, visits_masked AS masked FROM traffic_daily WHERE site_id = ? AND day >= ? ORDER BY day').bind(siteId, from).all<TrafficDay>(),
     env.DB.prepare('SELECT bot, purpose, SUM(requests) AS n FROM bots_daily WHERE site_id = ? AND day >= ? GROUP BY bot ORDER BY n DESC').bind(siteId, from).all<{ bot: string; purpose: string; n: number }>(),
-    env.DB.prepare('SELECT host, channel, SUM(visits) AS n FROM referrals_daily WHERE site_id = ? AND day >= ? GROUP BY host ORDER BY n DESC').bind(siteId, from).all<{ host: string; channel: string; n: number }>(),
+    env.DB.prepare('SELECT host, channel, SUM(visits) AS n FROM referrals_daily WHERE site_id = ? AND day >= ? GROUP BY host ORDER BY n DESC').bind(siteId, from).all<SourceRow>(),
   ]);
   return { days: days.results, bots: bots.results, refs: refs.results };
 }
