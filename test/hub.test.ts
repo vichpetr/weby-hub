@@ -488,6 +488,19 @@ describe('WordPress audit', () => {
       expect(one("SELECT detail FROM incidents WHERE key LIKE 'wp-auth:%' AND closed_at IS NULL").detail).toContain('už neplatí');
       expect(one('SELECT run_id, next_run_at FROM wp_connections')).toEqual({ run_id: null, next_run_at: iso(T0 + 87 * DAY) });
     });
+    it('mails again when the warning turns into a failure, but only once', async () => {
+      await approve();
+      const sent = () => mails.filter((m) => m.subject.includes('obnov připojení')).length;
+      await runWp(env, T0 + 84 * DAY);
+      await mailIncidents(env, T0 + 84 * DAY);
+      expect(sent()).toBe(1);
+      live = null;
+      for (const day of [85, 86]) {
+        await runWp(env, T0 + day * DAY);
+        await mailIncidents(env, T0 + day * DAY);
+      }
+      expect(sent()).toBe(2);
+    });
   });
 });
 

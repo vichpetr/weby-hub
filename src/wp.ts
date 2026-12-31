@@ -102,8 +102,13 @@ async function callConnected(env: Env, c: Connection, tool: string, params: Para
   }
 }
 
-const askAgain = (env: Env, siteId: string, name: string, detail: string, now: number) =>
-  openIncident(env, { key: `wp-auth:${siteId}`, siteId, kind: 'wp', title: `${name}: obnov připojení WordPressu`, detail: `${detail} V detailu webu v hubu klikni na Připojit přes WordPress.` }, now);
+async function askAgain(env: Env, siteId: string, name: string, why: string, now: number): Promise<void> {
+  const key = `wp-auth:${siteId}`;
+  const detail = `${why} V detailu webu v hubu klikni na Připojit přes WordPress.`;
+  // Mailed again when the warning turns into a failure, but not on every failed try.
+  const open = await env.DB.prepare('SELECT detail FROM incidents WHERE key = ? AND closed_at IS NULL').bind(key).first<{ detail: string }>();
+  await openIncident(env, { key, siteId, kind: 'wp', title: `${name}: obnov připojení WordPressu`, detail, remind: open !== null && open.detail !== detail }, now);
+}
 
 async function warnExpiring(env: Env, now: number): Promise<void> {
   const rows = await env.DB.prepare(
