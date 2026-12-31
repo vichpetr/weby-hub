@@ -300,6 +300,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
           <div class="two">
             <div class="card">
               <strong>Odkud lidé chodí</strong>
+              {traffic.refs.length === 0 && <p class="mute">Žádná data. Na tarifu Free Cloudflare zdroje návštěv neposkytuje.</p>}
               <table>
                 {[...channels].sort((a, b) => b[1] - a[1]).map(([ch, n]) => (
                   <tr>
