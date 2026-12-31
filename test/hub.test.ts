@@ -12,7 +12,8 @@ import { runTraffic, splitVisits, summarize, trafficQuery } from '../src/traffic
 import { checkOnce, runUptime } from '../src/uptime';
 import { decrypt, encrypt, iso, localParts } from '../src/util';
 import { web } from '../src/web';
-import { deleteConnection, normalizeBase, runWp, saveConnection, updateWpIncident } from '../src/wp';
+import { deleteConnection, runWp, saveConnection, saveOauthConnection, updateWpIncident } from '../src/wp';
+import { finishWpOauth, normalizeBase, startWpOauth } from '../src/wp-client';
 import { createD1 } from './d1';
 
 const T0 = Date.parse('2026-12-31T10:00:00Z');
@@ -401,6 +402,105 @@ describe('WordPress audit', () => {
     expect(one('SELECT closed_at FROM incidents').closed_at).toBeTruthy();
     await deleteConnection(env, 'ms-svetylko', T0 + HOUR);
     expect(all('SELECT * FROM findings')).toHaveLength(0);
+  });
+
+  describe('over OAuth', () => {
+    const BASE = 'https://www.svetylko.com';
+    const BACK = 'https://weby.petrvich.work/web/ms-svetylko/wp/zpet';
+    const DAY = 24 * HOUR;
+    let live: { access: string; refresh: string } | null;
+    let issued: number;
+    let calls: any[];
+    let meta: any;
+    let registered: () => Response;
+    const issue = () => {
+      live = { access: `a${++issued}`, refresh: `r${issued}` };
+      return Response.json({ access_token: live.access, refresh_token: live.refresh, expires_in: 3600 });
+    };
+    beforeEach(() => {
+      [live, issued, calls] = [null, 0, []];
+      const oauth = `${BASE}/wp-json/audit-reader/oauth`;
+      meta = { issuer: BASE, authorization_endpoint: `${BASE}/wp-admin/admin-post.php?action=wpar_oauth_authorize`, token_endpoint: `${oauth}/token`, registration_endpoint: `${oauth}/register`, revocation_endpoint: `${oauth}/revoke` };
+      registered = () => Response.json({ client_id: 'c1' }, { status: 201 });
+      mockFetch((u, init) => {
+        expect(init.redirect).toBe('manual');
+        if (u.endsWith('/.well-known/oauth-authorization-server')) return Response.json(meta);
+        if (u.endsWith('/register')) return registered();
+        if (u.endsWith('/revoke')) { live = null; return new Response('null'); }
+        if (u.endsWith('/token')) {
+          const p = init.body as URLSearchParams;
+          if (p.get('grant_type') === 'authorization_code') return p.get('code') === 'k' ? issue() : Response.json({ error: 'invalid_grant' }, { status: 400 });
+          return live && p.get('refresh_token') === live.refresh ? issue() : Response.json({ error: 'invalid_grant' }, { status: 400 });
+        }
+        if (init.headers.authorization !== `Bearer ${live?.access}`) return Response.json({ code: 'rest_disabled' }, { status: 401 });
+        const { params } = JSON.parse(init.body);
+        calls.push(params);
+        expect(init.headers['mcp-name']).toBe(params.name);
+        return Response.json({ jsonrpc: '2.0', id: 1, result: { isError: false, structuredContent: envelope() } });
+      });
+    });
+    const approve = async (now = T0) => {
+      const { flow } = await startWpOauth(BASE, BACK, 'ms-svetylko', 'a@example.com');
+      await saveOauthConnection(env, 'ms-svetylko', flow.base, await finishWpOauth(new URLSearchParams({ code: 'k', state: flow.state, iss: BASE }), flow, 'ms-svetylko', 'a@example.com', now), now);
+    };
+
+    it('asks for consent and accepts only the answer to its own request', async () => {
+      const { url, flow } = await startWpOauth(`${BASE}/`, BACK, 'ms-svetylko', 'a@example.com');
+      expect(Object.fromEntries(new URL(url).searchParams)).toMatchObject({ action: 'wpar_oauth_authorize', client_id: 'c1', redirect_uri: BACK, code_challenge_method: 'S256', scope: 'audit:read' });
+      const back = (over: object = {}, site = 'ms-svetylko', user = 'a@example.com') => finishWpOauth(new URLSearchParams({ code: 'k', state: flow.state, iss: BASE, ...over }), flow, site, user, T0);
+      await expect(back({ state: 'x' })).rejects.toThrow('vypršelo');
+      await expect(back({ iss: 'https://jinde.cz' })).rejects.toThrow('vypršelo');
+      await expect(back({}, 'zs-svetlo')).rejects.toThrow('vypršelo');
+      await expect(back({}, 'ms-svetylko', 'b@example.com')).rejects.toThrow('vypršelo');
+      await expect(back({ code: '', error: 'access_denied' })).rejects.toThrow('nepovolil');
+      expect(await back()).toMatchObject({ access: 'a1', refresh: 'r1' });
+
+      registered = () => Response.json({ error: 'invalid_redirect_uri' }, { status: 400 });
+      await expect(startWpOauth(BASE, BACK, 'x', 'y')).rejects.toThrow('weby.petrvich.work');
+      meta.token_endpoint = 'https://jinde.cz/token';
+      await expect(startWpOauth(BASE, BACK, 'x', 'y')).rejects.toThrow('není platná');
+    });
+    it('renews tokens, keeps them encrypted and finishes the audit', async () => {
+      await approve();
+      expect(one('SELECT password_enc FROM wp_connections').password_enc).not.toMatch(/"|refresh/);
+      await fullRun(T0 + 2 * HOUR);
+      expect(one('SELECT run_id, last_run_at, last_skipped, last_error FROM wp_connections')).toMatchObject({ run_id: null, last_skipped: '[]', last_error: null });
+      expect(issued).toBe(2);
+      expect(calls.find((x) => x.name === 'wp-audit-reader-plugins-themes').arguments).toEqual({ batch: 10 });
+      // Refused although it should still be valid.
+      live!.access = 'jiny';
+      await fullRun(T0 + 27 * HOUR);
+      expect(one('SELECT last_error FROM wp_connections').last_error).toBeNull();
+      await deleteConnection(env, 'ms-svetylko', T0 + 28 * HOUR);
+      expect(live).toBeNull();
+    });
+    it('asks for a new consent before it ends and when it was revoked', async () => {
+      await approve();
+      await runWp(env, T0 + 82 * DAY);
+      expect(all("SELECT * FROM incidents WHERE key LIKE 'wp-auth:%'")).toHaveLength(0);
+      await runWp(env, T0 + 84 * DAY);
+      expect(one("SELECT title FROM incidents WHERE key LIKE 'wp-auth:%'").title).toContain('obnov připojení');
+      await approve(T0 + 84 * DAY);
+      expect(one("SELECT closed_at FROM incidents WHERE key LIKE 'wp-auth:%'").closed_at).toBeTruthy();
+
+      live = null;
+      await runWp(env, T0 + 86 * DAY);
+      expect(one("SELECT detail FROM incidents WHERE key LIKE 'wp-auth:%' AND closed_at IS NULL").detail).toContain('už neplatí');
+      expect(one('SELECT run_id, next_run_at FROM wp_connections')).toEqual({ run_id: null, next_run_at: iso(T0 + 87 * DAY) });
+    });
+    it('mails again when the warning turns into a failure, but only once', async () => {
+      await approve();
+      const sent = () => mails.filter((m) => m.subject.includes('obnov připojení')).length;
+      await runWp(env, T0 + 84 * DAY);
+      await mailIncidents(env, T0 + 84 * DAY);
+      expect(sent()).toBe(1);
+      live = null;
+      for (const day of [85, 86]) {
+        await runWp(env, T0 + day * DAY);
+        await mailIncidents(env, T0 + day * DAY);
+      }
+      expect(sent()).toBe(2);
+    });
   });
 });
 
