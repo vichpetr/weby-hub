@@ -4,11 +4,11 @@ const dec = new TextDecoder();
 export const iso = (ms: number) => new Date(ms).toISOString();
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
 
-function toB64url(bytes: Uint8Array): string {
+export function toB64url(bytes: Uint8Array): string {
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-function fromB64url(s: string): Uint8Array<ArrayBuffer> {
+export function fromB64url(s: string): Uint8Array<ArrayBuffer> {
   return Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
 }
 
@@ -20,6 +20,8 @@ export async function sha256(value: string): Promise<string> {
   const d = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(value)));
   return [...d].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
+
+export const sha256Url = async (value: string) => toB64url(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(value))));
 
 async function aesKey(secret: string | undefined): Promise<CryptoKey> {
   if (!secret || secret.length < 32) throw new Error('TOKEN_ENC_KEY chybí nebo je kratší než 32 znaků');
