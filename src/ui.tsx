@@ -31,7 +31,7 @@ button{font:inherit;font-weight:600;min-height:44px;border-radius:8px;border:1px
 td .st{white-space:nowrap}
 .narrow{max-width:420px;margin:24px auto}.stack{display:grid;gap:10px;margin:14px 0}.row{display:flex;flex-wrap:wrap;gap:10px}div.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}
 .btn{display:flex;align-items:center;justify-content:center;min-height:44px;border-radius:8px;border:1px solid var(--line);padding:0 16px;font-weight:600;color:var(--ink);text-decoration:none}.btn.pri{background:#1F4FB8;border-color:#1F4FB8;color:#fff}
-fieldset{border:0;padding:0;margin:16px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:4px 12px}legend{font-size:14px;font-weight:500;margin-bottom:6px;padding:0}label.check{display:flex;align-items:center;gap:10px;min-height:40px;font-weight:400}label.check input{width:20px;min-height:20px;height:20px;margin:0;flex:none}
+fieldset{border:0;padding:0;margin:16px 0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px}legend{font-size:14px;font-weight:500;margin-bottom:6px;padding:0}
 @media (max-width:480px){header{gap:4px 18px}header b{display:none}}
 @media (max-width:760px){.site{grid-template-columns:1fr 1fr}.site>:first-child{grid-column:1/-1}}
 `;
@@ -55,7 +55,7 @@ const Layout: FC<{ title: string; active?: string; rev?: string; who?: Who; scri
               ['/', 'Weby'],
               ['/wordpress', 'WordPress'],
               ['/problemy', 'Problémy'],
-              ...(who.role === 'admin'
+              ...(who.admin
                 ? [
                     ['/nastaveni', 'Nastavení'],
                     ['/uzivatele', 'Uživatelé'],

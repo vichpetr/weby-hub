@@ -65,7 +65,7 @@ Doména `petrvich.work` musí mít zapnuté Cloudflare Email Sending (plánovač
 
 ## Zabezpečení
 
-- Dovnitř se dostane jen aktivní uživatel hubu. Přihlásí se Google účtem, pomocí passkey, nebo přes Cloudflare Access, dokud je zapnutý. Podpis, příjemce i e-mail ověřuje aplikace vždy sama a bez nastavení nepustí nikoho.
+- Dovnitř se dostane jen aktivní uživatel hubu. Přihlásí se Google účtem nebo pomocí passkey. Cloudflare Access je od 31. 12. 2026 vypnutý pravidlem Bypass; když se to pravidlo smaže, zase chrání celou adresu a hub jeho přihlášení uznává. Podpis, příjemce i e-mail ověřuje aplikace vždy sama a bez nastavení nepustí nikoho.
 - Přihlášení platí 14 dní, v databázi je jen otisk. Vypnutí účtu ho zruší hned.
 - Bez přihlášení odpovídá jen přihlašovací stránka, `/healthz` (běží / neběží a čas posledního běhu) a `/api/report` (vyžaduje token, v databázi je jen jeho otisk).
 - Formuláře přijímají jen požadavky z vlastní domény, stránky mají přísnou CSP, která povolí jen vlastní skripty.
@@ -80,8 +80,10 @@ Uživatele zakládá správce na stránce Uživatelé podle e-mailu Google účt
 | Role | Co může |
 |---|---|
 | Správce | všechno, vidí všechny weby |
-| Editor | vidí přidělené weby a upravuje jejich sledování, nálezy a připojení WordPressu; adresu webu a číslo Google Analytics ne |
-| Čtenář | jen si prohlíží přidělené weby |
+| Editor webu | vidí ho a upravuje jeho sledování, nálezy a připojení WordPressu; adresu webu a číslo Google Analytics ne |
+| Čtenář webu | jen si ho prohlíží |
+
+Role editor a čtenář se nastavují u každého webu zvlášť. Zvlášť se volí i role pro ostatní weby včetně těch přidaných později, výchozí je bez přístupu.
 
 Adresy v `ALLOWED_EMAILS` (`wrangler.jsonc`) jsou vždy aktivní správci, takže se hlavní správce nemůže zamknout. Když přijde o Google účet i passkey, přidá se sem jiná adresa.
 
