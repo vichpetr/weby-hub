@@ -421,7 +421,7 @@ describe('access', () => {
     const e = { ...env, ACCESS_TEAM_DOMAIN: 'https://t.cloudflareaccess.com', ACCESS_AUD: 'aud' };
     const sign = (email: string, aud = 'aud', exp = '1h') => new SignJWT({ email }).setProtectedHeader({ alg: 'RS256', kid: 'k' }).setIssuer(e.ACCESS_TEAM_DOMAIN).setAudience(aud).setExpirationTime(exp).sign(privateKey);
     const auth = async (t?: string, ee = e) => authenticate(new Request('https://weby.petrvich.work/', { headers: t ? { 'cf-access-jwt-assertion': t } : {} }), ee, keys);
-    expect(await auth(await sign('A@example.com'))).toMatchObject({ email: 'a@example.com', role: 'admin', method: 'access' });
+    expect(await auth(await sign('A@example.com'))).toMatchObject({ email: 'a@example.com', admin: true, method: 'access' });
     expect(await auth(await sign('b@example.com'))).toEqual({ status: 403 });
     expect(await auth(await sign('a@example.com', 'jiny'))).toEqual({ status: 401 });
     expect(await auth(await sign('a@example.com', 'aud', '-1h'))).toEqual({ status: 401 });

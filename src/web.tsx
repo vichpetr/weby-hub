@@ -1,9 +1,9 @@
 import { Hono, type MiddlewareHandler } from 'hono';
 import type { FC } from 'hono/jsx';
 import { account, login } from './account';
-import { authenticate, canSee } from './auth';
+import { authenticate, canEditSite, canSee } from './auth';
 import { CHANNEL_LABEL, PURPOSE_LABEL, type Channel, type Purpose } from './bots';
-import { listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem, type TrafficDay } from './data';
+import { allSites, listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem, type TrafficDay } from './data';
 import type { Incident } from './incidents';
 import { siteGoogle, type GoogleStats, type SourceRow } from './google';
 import { LIVE_JS, revision } from './live';
@@ -191,15 +191,15 @@ web.use(async (c, next) => {
   await next();
 });
 
-const adminOnly: MiddlewareHandler<App> = async (c, next) => (c.get('who').role === 'admin' ? next() : page(c, 'Bez přístupu', undefined, <h1>Sem má přístup jen správce</h1>, 403));
+const adminOnly: MiddlewareHandler<App> = async (c, next) => (c.get('who').admin ? next() : page(c, 'Bez přístupu', undefined, <h1>Sem má přístup jen správce</h1>, 403));
 web.use('/nastaveni/*', adminOnly);
 web.use('/uzivatele/*', adminOnly);
 
 // A site the user may not see answers the same as a site that does not exist.
 web.use('/web/:id/*', async (c, next) => {
-  const who = c.get('who');
-  if (!canSee(who, c.req.param('id'))) return notFound(c);
-  if (c.req.method !== 'GET' && who.role === 'reader') return page(c, 'Bez přístupu', undefined, <h1>Tenhle web si můžeš jen prohlížet</h1>, 403);
+  const [who, id] = [c.get('who'), c.req.param('id')!];
+  if (!canSee(who, id)) return notFound(c);
+  if (c.req.method !== 'GET' && !canEditSite(who, id)) return page(c, 'Bez přístupu', undefined, <h1>Tenhle web si můžeš jen prohlížet</h1>, 403);
   await next();
 });
 
@@ -345,8 +345,8 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
   const tz = c.env.TIMEZONE;
   const [s] = await listSites(c.env, now, id);
   if (!s) return notFound(c);
-  const { role } = c.get('who');
-  const canEdit = role !== 'reader';
+  const { admin } = c.get('who');
+  const canEdit = canEditSite(c.get('who'), id);
   const [incidents, traffic, wp, google] = await Promise.all([listIncidents(c.env, id, 10), siteTraffic(c.env, id, now), siteWp(c.env, id), siteGoogle(c.env, id)]);
   const [cls, label] = siteState(s);
   const connected = !!c.env.GOOGLE_SA_KEY;
@@ -374,7 +374,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
         <a href={s.url} rel="noreferrer">
           Otevřít web
         </a>
-        {s.notion_url && role === 'admin' && (
+        {s.notion_url && admin && (
           <>
             {' · '}
             <a href={s.notion_url} rel="noreferrer">
@@ -512,7 +512,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
         <>
           <h2>Nastavení webu</h2>
           <form class="grid card" method="post" action={`/web/${id}/nastaveni`}>
-            {role === 'admin' && (
+            {admin && (
               <label>
                 Sledovaná adresa
                 <input name="url" type="url" required value={s.url} />
@@ -522,7 +522,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
               Text, který na stránce musí být
               <input name="expect_text" value={s.expect_text ?? ''} placeholder="nepovinné" />
             </label>
-            {role === 'admin' && (
+            {admin && (
               <label>
                 Číslo služby Google Analytics
                 <input name="ga_property" inputmode="numeric" pattern="[0-9]+" value={s.ga_property ?? ''} placeholder="nepovinné, Správce → Podrobnosti služby" />
@@ -564,7 +564,7 @@ web.post('/web/:id/nastaveni', async (c) => {
   try {
     const active = field(form, 'active') === '1' ? 1 : 0;
     // The address and the property decide whose Google data is loaded, so only an admin may change them.
-    const kept = c.get('who').role === 'admin' ? null : await c.env.DB.prepare('SELECT url, ga_property FROM sites WHERE id = ?').bind(id).first<{ url: string; ga_property: string | null }>();
+    const kept = c.get('who').admin ? null : await c.env.DB.prepare('SELECT url, ga_property FROM sites WHERE id = ?').bind(id).first<{ url: string; ga_property: string | null }>();
     const url = kept ? kept.url : httpsUrl(field(form, 'url'));
     const ga = kept ? kept.ga_property : field(form, 'ga_property') || null;
     if (ga && !/^\d{1,15}$/.test(ga)) throw new Error('Číslo služby Google Analytics má jen číslice, měřicí ID G-… sem nepatří.');
@@ -652,18 +652,21 @@ web.get('/wordpress', async (c) => {
   );
 });
 
-web.get('/problemy', async (c) =>
-  page(
+web.get('/problemy', async (c) => {
+  const who = c.get('who');
+  // Problems without a site belong to the hub itself, so only admins get them.
+  const visible = who.admin ? null : (await allSites(c.env)).filter((s) => canSee(who, s.id)).map((s) => s.id);
+  return page(
     c,
     'Problémy',
     '/problemy',
     <>
       <h1>Problémy</h1>
       <p class="mute">Nahoře ty, které trvají. Celkem posledních 100.</p>
-      <Incidents list={await listIncidents(c.env, null, 100, c.get('who').sites)} tz={c.env.TIMEZONE} now={Date.now()} empty="Zatím žádný problém." />
+      <Incidents list={await listIncidents(c.env, null, 100, visible)} tz={c.env.TIMEZONE} now={Date.now()} empty="Zatím žádný problém." />
     </>,
-  ),
-);
+  );
+});
 
 async function settingsPage(c: C, note?: { token?: string; error?: string }) {
   const now = Date.now();

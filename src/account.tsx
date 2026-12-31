@@ -2,7 +2,8 @@ import type { RegistrationResponseJSON } from '@simplewebauthn/server';
 import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { FC } from 'hono/jsx';
-import { SESSION_COOKIE, createSession, endSession, findUser, googleLogin, listUsers, ROLE_LABEL, type Method, type Role, type User } from './auth';
+import { SESSION_COOKIE, createSession, endSession, findUser, googleLogin, listUsers, SITE_ROLE_LABEL, type Method, type SiteRole, type User } from './auth';
+import { allSites } from './data';
 import { finishGoogle, startGoogle, type GoogleFlow } from './oidc';
 import { PASSKEY_JS, finishRegistration, finishSignIn, listPasskeys, startRegistration, startSignIn, type PasskeyFlow } from './passkeys';
 import { field, ownOrigin, page, type App, type C } from './ui';
@@ -142,7 +143,7 @@ async function accountPage(c: C) {
     <>
       <h1>{who.name || who.email}</h1>
       <p class="mute">
-        {who.email}, {ROLE_LABEL[who.role].toLowerCase()}. Teď přihlášení přes {METHOD_LABEL[who.method]}.
+        {who.email}{who.admin ? ', správce' : ''}. Teď přihlášení přes {METHOD_LABEL[who.method]}.
       </p>
       <h2>Passkey</h2>
       <div class="msg err" role="alert" id="passkey-msg" hidden />
@@ -218,7 +219,21 @@ account.post('/ucet/odhlasit-vse', async (c) => {
 });
 
 type Site = { id: string; name: string };
-const allSites = async (c: C) => (await c.env.DB.prepare('SELECT id, name FROM sites ORDER BY name').all<Site>()).results;
+
+const RoleSelect: FC<{ name: string; value: SiteRole | ''; base?: boolean }> = ({ name, value, base }) => (
+  <select name={name}>
+    {base && (
+      <option value="" selected={value === ''}>
+        Jako ostatní weby
+      </option>
+    )}
+    {(Object.keys(SITE_ROLE_LABEL) as SiteRole[]).map((r) => (
+      <option value={r} selected={value === r}>
+        {SITE_ROLE_LABEL[r]}
+      </option>
+    ))}
+  </select>
+);
 
 const UserForm: FC<{ user?: User; sites: Site[]; action: string }> = ({ user, sites, action }) => (
   <form class="card" method="post" action={action}>
@@ -234,26 +249,25 @@ const UserForm: FC<{ user?: User; sites: Site[]; action: string }> = ({ user, si
         <input name="name" maxlength={80} value={user?.name ?? ''} placeholder="nepovinné" />
       </label>
       <label>
-        Role
-        <select name="role">
-          {(['reader', 'editor', 'admin'] as Role[]).map((r) => (
-            <option value={r} selected={(user?.role ?? 'reader') === r}>
-              {ROLE_LABEL[r]}
-            </option>
-          ))}
+        Oprávnění
+        <select name="admin">
+          <option value="0">Podle webů níže</option>
+          <option value="1" selected={!!user?.admin}>
+            Správce všeho
+          </option>
         </select>
       </label>
     </div>
     <fieldset>
-      <legend>Weby, které uvidí (správce vidí vždy všechny)</legend>
-      <label class="check">
-        <input type="checkbox" name="all_sites" value="1" checked={!!user && user.sites === null} />
-        Všechny, i ty přidané později
+      <legend>Role u jednotlivých webů (u správce se nepoužije)</legend>
+      <label>
+        Ostatní weby, i ty přidané později
+        <RoleSelect name="base" value={user?.base ?? 'none'} />
       </label>
       {sites.map((s) => (
-        <label class="check">
-          <input type="checkbox" name="site" value={s.id} checked={!!user?.sites?.includes(s.id)} />
+        <label>
           {s.name}
+          <RoleSelect name={`site:${s.id}`} value={user && Object.hasOwn(user.sites, s.id) ? user.sites[s.id] : ''} base />
         </label>
       ))}
     </fieldset>
@@ -261,15 +275,27 @@ const UserForm: FC<{ user?: User; sites: Site[]; action: string }> = ({ user, si
   </form>
 );
 
+/** What the user gets, in words: sites by role, sites with their own role named. */
+function access(user: User, sites: Site[]): string[] {
+  if (user.admin) return ['Všechny weby'];
+  const own = (role: SiteRole) => sites.filter((s) => user.sites[s.id] === role && role !== user.base).map((s) => s.name);
+  const lines = (['editor', 'reader'] as const).flatMap((r) => {
+    const names = [...(user.base === r ? ['všechny ostatní weby'] : []), ...own(r)];
+    return names.length ? [`${SITE_ROLE_LABEL[r]}: ${names.join(', ')}`] : [];
+  });
+  const without = user.base === 'none' ? [] : own('none');
+  return [...lines, ...(without.length ? [`Bez přístupu: ${without.join(', ')}`] : [])];
+}
+
 async function usersPage(c: C, error?: string) {
-  const [users, sites] = await Promise.all([listUsers(c.env), allSites(c)]);
+  const [users, sites] = await Promise.all([listUsers(c.env), allSites(c.env)]);
   return page(
     c,
     'Uživatelé',
     '/uzivatele',
     <>
       <h1>Uživatelé</h1>
-      <p class="mute">Správce může všechno. Editor upravuje přidělené weby. Čtenář si je jen prohlíží.</p>
+      <p class="mute">Správce může všechno. Ostatním nastav u každého webu roli: editor ho upravuje, čtenář si ho jen prohlíží.</p>
       {error && (
         <div class="msg err" role="alert">
           {error}
@@ -279,8 +305,7 @@ async function usersPage(c: C, error?: string) {
         <table style="min-width:520px">
           <tr>
             <th>Uživatel</th>
-            <th>Role</th>
-            <th>Weby</th>
+            <th>Oprávnění</th>
             <th>Poslední přihlášení</th>
           </tr>
           {users.map((u) => (
@@ -289,8 +314,12 @@ async function usersPage(c: C, error?: string) {
                 <a href={`/uzivatele/${u.id}`}>{u.name || u.email}</a>
                 {u.name && <span class="k">{u.email}</span>}
               </td>
-              <td>{u.active ? ROLE_LABEL[u.role] : <span class="mute">Vypnutý</span>}</td>
-              <td>{u.sites === null ? 'Všechny' : sites.filter((s) => u.sites!.includes(s.id)).map((s) => s.name).join(', ') || 'Žádný'}</td>
+              <td>
+                {!u.active ? 'Vypnutý' : u.admin ? 'Správce' : access(u, sites).length ? 'Podle webů' : 'Zatím bez webu'}
+                {access(u, sites).map((line) => (
+                  <span class="k">{line}</span>
+                ))}
+              </td>
               <td>{formatLocal(u.last_login_at, c.env.TIMEZONE)}</td>
             </tr>
           ))}
@@ -306,15 +335,29 @@ async function usersPage(c: C, error?: string) {
 
 async function readUserForm(c: C) {
   const form = await c.req.formData();
-  const role = field(form, 'role');
-  if (!Object.hasOwn(ROLE_LABEL, role)) throw new Error('Vyber roli.');
-  return { email: field(form, 'email', 200).toLowerCase(), name: field(form, 'name', 80), role, all: field(form, 'all_sites') === '1' ? 1 : 0, sites: JSON.stringify(form.getAll('site')) };
+  const pick = (name: string) => {
+    const role = field(form, name);
+    if (!Object.hasOwn(SITE_ROLE_LABEL, role)) throw new Error('Vyber roli.');
+    return role as SiteRole;
+  };
+  const admin = field(form, 'admin') === '1';
+  const base = pick('base');
+  const roles: Record<string, SiteRole> = {};
+  for (const key of new Set(form.keys())) if (key.startsWith('site:') && field(form, key)) roles[key.slice(5)] = pick(key);
+  return {
+    email: field(form, 'email', 200).toLowerCase(),
+    name: field(form, 'name', 80),
+    // Stored as one column plus a flag: without all_sites the role alone gives access to nothing.
+    role: admin ? 'admin' : base === 'none' ? 'reader' : base,
+    all: admin || base !== 'none' ? 1 : 0,
+    sites: JSON.stringify(roles),
+  };
 }
 
 /** Unknown site ids are left out by the join. */
 const saveSites = (c: C, userId: string, sites: string) => [
   c.env.DB.prepare('DELETE FROM user_sites WHERE user_id = ?').bind(userId),
-  c.env.DB.prepare('INSERT INTO user_sites (user_id, site_id) SELECT DISTINCT ?1, s.id FROM sites s JOIN json_each(?2) j ON j.value = s.id').bind(userId, sites),
+  c.env.DB.prepare('INSERT INTO user_sites (user_id, site_id, role) SELECT ?1, s.id, j.value FROM sites s JOIN json_each(?2) j ON j.key = s.id').bind(userId, sites),
 ];
 
 account.get('/uzivatele', (c) => usersPage(c));
@@ -336,7 +379,7 @@ account.post('/uzivatele', async (c) => {
 });
 
 async function userPage(c: C, id: string, error?: string) {
-  const [user, sites, keys] = await Promise.all([findUser(c.env, 'id', id), allSites(c), listPasskeys(c.env, id)]);
+  const [user, sites, keys] = await Promise.all([findUser(c.env, 'id', id), allSites(c.env), listPasskeys(c.env, id)]);
   if (!user) return page(c, 'Nenalezeno', '/uzivatele', <h1>Tenhle uživatel tu není</h1>, 404);
   return page(
     c,

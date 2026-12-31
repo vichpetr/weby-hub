@@ -6,17 +6,19 @@ import { iso, randomId, sha256 } from './util';
 const SESSION_MS = 14 * 864e5;
 export const SESSION_COOKIE = '__Host-session';
 
-export type Role = 'admin' | 'editor' | 'reader';
-export const ROLE_LABEL: Record<Role, string> = { admin: 'Správce', editor: 'Editor', reader: 'Čtenář' };
+export type SiteRole = 'none' | 'reader' | 'editor';
+export const SITE_ROLE_LABEL: Record<SiteRole, string> = { none: 'Bez přístupu', reader: 'Čtenář', editor: 'Editor' };
 export type Method = 'google' | 'passkey' | 'access' | 'dev';
 
 export interface User {
   id: string;
   email: string;
   name: string;
-  role: Role;
-  /** null = every site */
-  sites: string[] | null;
+  /** May do everything, sites do not matter then. */
+  admin: boolean;
+  /** Role on every site that has none of its own below. */
+  base: SiteRole;
+  sites: Record<string, SiteRole>;
   active: boolean;
   /** Listed in ALLOWED_EMAILS: always an active admin, so nobody can lock the owner out. */
   owner: boolean;
@@ -25,9 +27,9 @@ export interface User {
 }
 export type Who = User & { method: Method };
 
-type Row = Omit<User, 'sites' | 'active' | 'owner'> & { all_sites: number; active: number; sites: string };
+type Row = Omit<User, 'admin' | 'base' | 'sites' | 'active' | 'owner'> & { role: 'admin' | SiteRole; all_sites: number; active: number; sites: string };
 const SELECT = `SELECT u.id, u.email, u.name, u.role, u.all_sites, u.active, u.google_sub, u.last_login_at,
-  (SELECT json_group_array(site_id) FROM user_sites WHERE user_id = u.id) AS sites FROM users u`;
+  (SELECT json_group_object(site_id, role) FROM user_sites WHERE user_id = u.id) AS sites FROM users u`;
 
 export const isOwner = (env: Env, email: string) =>
   env.ALLOWED_EMAILS.split(',')
@@ -35,13 +37,15 @@ export const isOwner = (env: Env, email: string) =>
     .filter(Boolean)
     .includes(email.toLowerCase());
 
-function toUser(env: Env, { all_sites, active, sites, ...row }: Row): User {
+function toUser(env: Env, { role, all_sites, active, sites, ...row }: Row): User {
   const owner = isOwner(env, row.email);
-  const role = owner ? 'admin' : row.role;
-  return { ...row, role, owner, active: owner || !!active, sites: role === 'admin' || all_sites ? null : JSON.parse(sites) };
+  const admin = owner || role === 'admin';
+  return { ...row, admin, owner, active: owner || !!active, base: all_sites && role !== 'admin' ? role : 'none', sites: JSON.parse(sites) };
 }
 
-export const canSee = (who: User, siteId: string | null | undefined) => who.sites === null || (!!siteId && who.sites.includes(siteId));
+const siteRole = (who: User, siteId: string): SiteRole => (Object.hasOwn(who.sites, siteId) ? who.sites[siteId] : who.base);
+export const canSee = (who: User, siteId: string) => who.admin || siteRole(who, siteId) !== 'none';
+export const canEditSite = (who: User, siteId: string) => who.admin || siteRole(who, siteId) === 'editor';
 
 export async function listUsers(env: Env): Promise<User[]> {
   const { results } = await env.DB.prepare(`${SELECT} ORDER BY u.active DESC, u.email`).all<Row>();

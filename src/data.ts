@@ -149,3 +149,7 @@ export async function listSources(env: Env) {
   ).all<{ id: string; kind: string; name: string; max_age_min: number; created_at: string; last_ok_at: string | null; status: string | null; message: string | null; last_error: string | null; site_name: string | null }>();
   return rows.results;
 }
+
+export async function allSites(env: Env): Promise<{ id: string; name: string }[]> {
+  return (await env.DB.prepare('SELECT id, name FROM sites ORDER BY name').all<{ id: string; name: string }>()).results;
+}

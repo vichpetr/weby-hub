@@ -56,9 +56,9 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-const addUser = (id: string, role: string, sites: string[] = []) => {
-  db.raw.exec(`INSERT INTO users (id, email, role, created_at) VALUES ('${id}', '${id}@example.com', '${role}', '2026-12-31')`);
-  for (const s of sites) db.raw.exec(`INSERT INTO user_sites VALUES ('${id}', '${s}')`);
+const addUser = (id: string, role: string, sites: Record<string, string> = {}, all = 0) => {
+  db.raw.exec(`INSERT INTO users (id, email, role, all_sites, created_at) VALUES ('${id}', '${id}@example.com', '${role}', ${all}, '2026-12-31')`);
+  for (const [s, r] of Object.entries(sites)) db.raw.exec(`INSERT INTO user_sites (user_id, site_id, role) VALUES ('${id}', '${s}', '${r}')`);
 };
 
 describe('Google sign-in', () => {
@@ -116,7 +116,7 @@ describe('roles', () => {
   const settings = { url: 'https://izodiamant.cz', expect_text: 'ahoj', active: '1', ga_property: '99' };
 
   it('shows a reader only assigned sites and nothing to change', async () => {
-    addUser('ctenar', 'reader', ['brutech']);
+    addUser('ctenar', 'reader', { brutech: 'reader' });
     db.raw.exec(`INSERT INTO incidents (id, key, site_id, kind, title, opened_at) VALUES ('1', 'a', 'brutech', 'down', 'Muj problem', '2026-12-31'), ('2', 'b', 'izodiamant', 'down', 'Cizi problem', '2026-12-31'), ('3', 'c', NULL, 'report', 'Bez webu', '2026-12-31')`);
     const b = await as('ctenar');
     const home = await (await b.go('/')).text();
@@ -136,21 +136,37 @@ describe('roles', () => {
       expect([p, (await b.go(p, { form: settings })).status]).toEqual([p, 403]);
   });
   it('lets an editor change assigned sites, but not whose data is loaded', async () => {
-    addUser('editor', 'editor', ['brutech']);
+    addUser('editor', 'reader', { brutech: 'editor', freedepot: 'reader' });
     const b = await as('editor');
     expect((await b.go('/web/brutech/nastaveni', { form: settings })).status).toBe(200);
     expect(one("SELECT url, expect_text, ga_property FROM sites WHERE id = 'brutech'")).toEqual({ url: 'https://bru-tech.cz', expect_text: 'ahoj', ga_property: '564331524' });
     expect((await b.go('/web/izodiamant/nastaveni', { form: settings })).status).toBe(404);
-    expect((await b.go('/uzivatele', { form: { email: 'x@example.com', role: 'admin' } })).status).toBe(403);
+    expect((await b.go('/web/freedepot/nastaveni', { form: settings })).status).toBe(403);
+    expect(await (await b.go('/web/freedepot')).text()).not.toContain('<form');
+    expect(await (await b.go('/web/brutech')).text()).toContain('<form');
+    expect((await b.go('/uzivatele', { form: { email: 'x@example.com', admin: '1', base: 'none' } })).status).toBe(403);
+  });
+  it('uses the role for other sites only where a site has none of its own', async () => {
+    addUser('vsude', 'editor', { izodiamant: 'none', brutech: 'reader' }, 1);
+    db.raw.exec("INSERT INTO incidents (id, key, site_id, kind, title, opened_at) VALUES ('1', 'a', 'freedepot', 'down', 'Muj', '2026-12-31'), ('2', 'b', 'izodiamant', 'down', 'Cizi', '2026-12-31'), ('3', 'c', NULL, 'report', 'Hub', '2026-12-31')");
+    const b = await as('vsude');
+    expect((await b.go('/web/izodiamant')).status).toBe(404);
+    expect((await b.go('/web/brutech/nastaveni', { form: settings })).status).toBe(403);
+    expect((await b.go('/web/freedepot/nastaveni', { form: settings })).status).toBe(200);
+    const problems = await (await b.go('/problemy')).text();
+    expect(problems).toContain('Muj');
+    expect(problems).not.toMatch(/Cizi|>Hub</);
   });
   it('lets an admin manage users, but never lock out the owner', async () => {
     const b = await as('boss');
-    const form: [string, string][] = [['email', 'Novy@Example.com'], ['name', '<b>'], ['role', 'reader'], ['site', 'brutech'], ['site', 'neni']];
+    const form: [string, string][] = [['email', 'Novy@Example.com'], ['name', '<b>'], ['base', 'none'], ['site:brutech', 'editor'], ['site:freedepot', 'reader'], ['site:auta', ''], ['site:neni', 'editor']];
     expect((await b.go('/uzivatele', { form })).status).toBe(303);
     expect((await b.go('/uzivatele', { form })).status).toBe(400);
-    expect((await b.go('/uzivatele', { form: { email: 'a@b.cz', role: 'sef' } })).status).toBe(400);
+    expect((await b.go('/uzivatele', { form: { email: 'a@b.cz', base: 'admin' } })).status).toBe(400);
     const { id } = one("SELECT id FROM users WHERE email = 'novy@example.com'");
-    expect(all('SELECT site_id FROM user_sites')).toEqual([{ site_id: 'brutech' }]);
+    expect((await b.go('/uzivatele', { form: { email: 'a@b.cz', base: 'none', 'site:brutech': 'admin' } })).status).toBe(400);
+    expect(all('SELECT site_id, role FROM user_sites ORDER BY site_id')).toEqual([{ site_id: 'brutech', role: 'editor' }, { site_id: 'freedepot', role: 'reader' }]);
+    expect(await (await b.go('/uzivatele')).text()).toContain('Editor: BRUTECH');
     expect(await (await b.go(`/uzivatele/${id}`)).text()).toContain('&lt;b&gt;');
     const n = await as('novy');
     expect((await n.go('/')).status).toBe(200);
@@ -162,7 +178,7 @@ describe('roles', () => {
     expect(all('SELECT site_id FROM user_sites')).toHaveLength(0);
 
     const boss = one("SELECT id FROM users WHERE email = 'boss@example.com'").id;
-    await b.go(`/uzivatele/${boss}`, { form: { role: 'reader' } });
+    await b.go(`/uzivatele/${boss}`, { form: { base: 'none' } });
     await b.go(`/uzivatele/${boss}/vypnout`, { form: {} });
     db.raw.exec("UPDATE users SET role = 'reader', active = 0");
     expect((await b.go('/uzivatele')).status).toBe(200);
