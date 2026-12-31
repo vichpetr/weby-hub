@@ -1,3 +1,4 @@
+import { cleanAuth } from './auth';
 import type { Env } from './env';
 import { runGoogle } from './google';
 import { safeMail } from './notify';
@@ -29,6 +30,7 @@ export async function tick(env: Env, now: number): Promise<void> {
     await guarded('traffic', () => runTraffic(env, now));
     await guarded('google', () => runGoogle(env, now));
     await guarded('silence', () => runSilence(env, now));
+    if (minute === 25) await guarded('auth cleanup', () => cleanAuth(env, now));
     if (minute === 10) await guarded('cleanup', () => env.DB.prepare('DELETE FROM checks WHERE at < ?').bind(iso(now - KEEP_CHECKS_MS)).run());
   }
   await safeMail(env, now);

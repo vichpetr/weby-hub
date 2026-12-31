@@ -17,8 +17,9 @@
     "TIMEZONE": "Europe/Prague",
     "NOTIFY_FROM": "weby@petrvich.work",
     "NOTIFY_TO": "vichpetr@gmail.com",
+    // Always admins of the hub, see src/auth.ts.
     "ALLOWED_EMAILS": "vichpetr@gmail.com",
-    // Cloudflare Access in front of the app. While either is empty the app answers 503 to everyone.
+    // Cloudflare Access in front of the app. Empty both only when the hub's own Google sign-in works, otherwise it answers 503 to everyone.
     "ACCESS_TEAM_DOMAIN": "https://petrvich.cloudflareaccess.com",
     "ACCESS_AUD": "0e0c8d57a8a7d3859e0295b308026ecb74673c19ac905e21a644c7769ffe5b43"
   },

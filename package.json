@@ -5,7 +5,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev --test-scheduled --host localhost:8787 --var DEV_EMAIL:dev@localhost",
+    "dev": "wrangler dev --test-scheduled --host localhost:8787 --var DEV_EMAIL:dev@localhost --var ALLOWED_EMAILS:dev@localhost",
     "build": "npm test && npm run typecheck",
     "deploy": "npm run db:migrate && wrangler deploy",
     "db:migrate": "wrangler d1 migrations apply weby-hub --remote",
@@ -13,6 +13,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@simplewebauthn/server": "^14.2.1",
     "hono": "^5.0.7",
     "jose": "^6.3.1"
   },

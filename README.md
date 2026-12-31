@@ -42,11 +42,19 @@ Nastavení v Cloudflare u Workeru `weby-hub`:
 | `CF_ANALYTICS_TOKEN` | jen **Zone → Analytics → Read** pro zóny ve třech účtech se sledovanými weby (hlavní, bru-tech, Plan and Pan) |
 | `TOKEN_ENC_KEY` | `openssl rand -hex 32`, ulož i do 1Password; bez něj se uložená hesla WordPressu nedají přečíst |
 
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | nepovinné: přihlášení Google účtem, viz níže |
 | `GOOGLE_SA_KEY` | nepovinné: celý obsah JSON klíče servisního účtu Googlu |
 
 Bez prvních dvou secrets se nasazení zastaví.
 
-### Google
+### Přihlášení Google účtem
+
+1. V [Google Auth Platform](https://console.cloud.google.com/auth/clients) založ klienta typu **Web application** s adresou pro přesměrování `https://weby.petrvich.work/prihlaseni/google/zpet`.
+2. V části **Audience** nastav External a stav **In production**. Aplikace žádá jen o e-mail, ověření Googlem nepotřebuje.
+3. Client ID vlož jako secret `GOOGLE_CLIENT_ID`, client secret jako `GOOGLE_CLIENT_SECRET`.
+4. Přihlas se na `/prihlaseni` a na stránce Účet si přidej passkey. Teprve když obojí funguje, jde vypnout Cloudflare Access.
+
+### Google data
 
 1. V projektu Google Cloud, kde je servisní účet, zapni **Google Search Console API** a **Google Analytics Data API**.
 2. Servisnímu účtu (jeho e-mail) dej v Search Console u každého webu přístup alespoň **Omezený** a v Google Analytics roli **Čtenář**.
@@ -57,12 +65,25 @@ Doména `petrvich.work` musí mít zapnuté Cloudflare Email Sending (plánovač
 
 ## Zabezpečení
 
-- Celou aplikaci chrání Cloudflare Access, pravidlo pouští jen správce. Aplikace podpis přihlášení, příjemce i e-mail ověřuje znovu a bez nastavení nepustí nikoho.
-- Veřejné jsou jen `/healthz` (běží / neběží a čas posledního běhu) a `/api/report` (vyžaduje token, v databázi je jen jeho otisk).
-- Formuláře přijímají jen požadavky z vlastní domény, stránky mají přísnou CSP, která povolí jen vlastní skript `/live.js`.
+- Dovnitř se dostane jen aktivní uživatel hubu. Přihlásí se Google účtem, pomocí passkey, nebo přes Cloudflare Access, dokud je zapnutý. Podpis, příjemce i e-mail ověřuje aplikace vždy sama a bez nastavení nepustí nikoho.
+- Přihlášení platí 14 dní, v databázi je jen otisk. Vypnutí účtu ho zruší hned.
+- Bez přihlášení odpovídá jen přihlašovací stránka, `/healthz` (běží / neběží a čas posledního běhu) a `/api/report` (vyžaduje token, v databázi je jen jeho otisk).
+- Formuláře přijímají jen požadavky z vlastní domény, stránky mají přísnou CSP, která povolí jen vlastní skripty.
 - Hesla aplikací z WordPressu jsou šifrovaná (AES-GCM) a neposílají se na přesměrované adresy.
 - Hub do sledovaných webů nic nezapisuje.
 - IP adresy návštěvníků z Cloudflare hub použije jen při výpočtu k rozlišení lidí a robotů. Do databáze ani do logu se neukládají.
+
+## Uživatelé a role
+
+Uživatele zakládá správce na stránce Uživatelé podle e-mailu Google účtu. Pozvánka se neposílá. Při prvním přihlášení se účet spojí s tím Google účtem natrvalo.
+
+| Role | Co může |
+|---|---|
+| Správce | všechno, vidí všechny weby |
+| Editor | vidí přidělené weby a upravuje jejich sledování, nálezy a připojení WordPressu; adresu webu a číslo Google Analytics ne |
+| Čtenář | jen si prohlíží přidělené weby |
+
+Adresy v `ALLOWED_EMAILS` (`wrangler.jsonc`) jsou vždy aktivní správci, takže se hlavní správce nemůže zamknout. Když přijde o Google účet i passkey, přidá se sem jiná adresa.
 
 ## Připojení WordPressu
 

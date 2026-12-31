@@ -8,21 +8,14 @@ function keysOf(team: string): JWTVerifyGetKey {
   return cached.keys;
 }
 
-/**
- * Signed-in e-mail from the Cloudflare Access token, or an error status. The token is verified here too,
- * so a mistake in the Access setup does not open the app.
- */
-export async function authenticate(request: Request, env: Env, keys?: JWTVerifyGetKey): Promise<{ email: string } | { status: 403 | 503 }> {
-  if (env.DEV_EMAIL && new URL(request.url).hostname === 'localhost') return { email: env.DEV_EMAIL };
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return { status: 503 };
+/** Verified e-mail from the Cloudflare Access token, or null. Who that person is in the hub is decided in auth.ts. */
+export async function accessEmail(request: Request, env: Env, keys?: JWTVerifyGetKey): Promise<string | null> {
   const token = request.headers.get('cf-access-jwt-assertion');
-  if (!token) return { status: 403 };
+  if (!token || !env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) return null;
   try {
     const { payload } = await jwtVerify(token, keys ?? keysOf(env.ACCESS_TEAM_DOMAIN), { issuer: env.ACCESS_TEAM_DOMAIN, audience: env.ACCESS_AUD, algorithms: ['RS256'] });
-    const email = typeof payload.email === 'string' ? payload.email.toLowerCase() : '';
-    const allowed = env.ALLOWED_EMAILS.split(',').map((e) => e.trim().toLowerCase());
-    return email && allowed.includes(email) ? { email } : { status: 403 };
+    return typeof payload.email === 'string' && payload.email ? payload.email.toLowerCase() : null;
   } catch {
-    return { status: 403 };
+    return null;
   }
 }

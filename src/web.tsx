@@ -1,87 +1,18 @@
-import { Hono, type Context } from 'hono';
-import { html, raw } from 'hono/html';
-import type { Child, FC } from 'hono/jsx';
-import { authenticate } from './access';
+import { Hono, type MiddlewareHandler } from 'hono';
+import type { FC } from 'hono/jsx';
+import { account, login } from './account';
+import { authenticate, canSee } from './auth';
 import { CHANNEL_LABEL, PURPOSE_LABEL, type Channel, type Purpose } from './bots';
 import { listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem, type TrafficDay } from './data';
-import type { Env } from './env';
 import type { Incident } from './incidents';
 import { siteGoogle, type GoogleStats, type SourceRow } from './google';
 import { LIVE_JS, revision } from './live';
 import { createReportSource, receiveReport } from './sources';
+import { field, notFound, ownOrigin, page, type App, type C } from './ui';
 import { duration, errorText, formatLocal, iso } from './util';
 import { deleteConnection, describe, saveConnection, updateWpIncident } from './wp';
 
-type App = { Bindings: Env; Variables: { email: string; rev?: string } };
-type C = Context<App>;
-
 const STALE_TICK_MS = 20 * 60_000;
-
-const CSS = `
-:root{--bg:#F4F4F1;--card:#fff;--ink:#16181D;--mute:#5B606B;--line:#DCDDD8;--soft:#F0F0EC;--link:#1F4FB8;--bad:#B3261E;--warn:#8F4A0C;--good:#2D6B47;--bot:#B4B8C1;--badbg:#FBEAEA;--okbg:#EAF5EE;color-scheme:light}
-@media (prefers-color-scheme:dark){:root{--bg:#121317;--card:#1C1E24;--ink:#ECEDEF;--mute:#A3A8B3;--line:#33363F;--soft:#282B32;--link:#8FB0FF;--bad:#FF9A92;--warn:#F2B47C;--good:#86CFA2;--bot:#565B68;--badbg:#3A1D1C;--okbg:#17301F;color-scheme:dark}}
-*{box-sizing:border-box}body{margin:0;font:15px/1.5 Inter,system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--bg)}
-a{color:var(--link)}header{background:#16181D;padding:4px 16px;display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center}
-header a{color:#D5D7DC;text-decoration:none;padding:10px 2px;border-bottom:2px solid transparent}header a.on{color:#fff;font-weight:600;border-color:#6E9BFF}header b{color:#fff;margin-right:8px}#live{margin-left:auto;color:#A3A8B3;font-size:13px}#live.off{color:#FF9A92}
-main{max-width:1100px;margin:0 auto;padding:20px 16px 48px}h1{font-size:24px;line-height:1.25;margin:0 0 4px}h2{font-size:18px;margin:28px 0 10px}p{margin:0 0 12px}
-.mute{color:var(--mute);font-size:13px}.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin-bottom:12px}
-.sites{display:grid;gap:10px;margin-top:16px}.site{display:grid;grid-template-columns:minmax(180px,1.5fr) repeat(4,minmax(90px,1fr));gap:8px 16px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 16px;color:inherit;text-decoration:none}
-.site:hover{border-color:var(--link)}.site.off{opacity:.6}.site strong{display:block;overflow-wrap:anywhere}.k{display:block;font-size:12px;color:var(--mute)}
-.st{display:inline-flex;align-items:center;gap:6px;font-weight:600;font-size:13px}.st:before{content:"";width:9px;height:9px;border-radius:9px;background:currentColor;flex:none}
-.bad{color:var(--bad)}.warn{color:var(--warn)}.good{color:var(--good)}
-.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:8px 12px 8px 0;border-top:1px solid var(--soft);vertical-align:top}th{font-size:12px;color:var(--mute);border-top:0;font-weight:600}td{overflow-wrap:anywhere}td.n,th.n{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
-.inc{padding:10px 0;border-top:1px solid var(--soft)}.inc:first-child{border-top:0}.inc p{margin:2px 0;white-space:pre-line;overflow-wrap:anywhere}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:12px}.two>.card{margin:0;min-width:0}
-form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;align-items:end}label{display:grid;gap:4px;font-size:14px;font-weight:500}
-input,select{font:inherit;font-size:16px;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px;width:100%;min-height:44px}
-button{font:inherit;font-weight:600;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 16px;cursor:pointer}button.pri{background:#1F4FB8;border-color:#1F4FB8;color:#fff}button.sm{min-height:36px;padding:0 10px;font-size:13px;font-weight:500}
-:focus-visible{outline:3px solid #6E9BFF;outline-offset:2px}.msg{border-radius:10px;padding:10px 14px;margin-bottom:14px;background:var(--okbg);overflow-wrap:anywhere}.msg.err{background:var(--badbg)}code{font-size:13px;overflow-wrap:anywhere}
-.bars{display:flex;align-items:flex-end;gap:2px;height:96px}.bars i{flex:1;display:flex;align-items:flex-end;background:var(--bot);border-radius:2px 2px 0 0;min-height:1px}.bars b{flex:1;background:var(--link);min-height:1px}.bars+p{margin:6px 0 10px}.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px;background:var(--bot)}.dot.people{background:var(--link)}
-td .st{white-space:nowrap}
-@media (max-width:480px){header{gap:4px 18px}header b{display:none}}
-@media (max-width:760px){.site{grid-template-columns:1fr 1fr}.site>:first-child{grid-column:1/-1}}
-`;
-
-const Layout: FC<{ title: string; active?: string; rev?: string; children?: Child }> = ({ title, active, rev, children }) => (
-  <html lang="cs">
-    <head>
-      <meta charset="utf-8" />
-      <meta name="viewport" content="width=device-width, initial-scale=1" />
-      <meta name="robots" content="noindex" />
-      <title>{title} · Weby hub</title>
-      <style>{raw(CSS)}</style>
-      {rev && <script src="/live.js" defer />}
-    </head>
-    <body>
-      <header>
-        <b>Weby hub</b>
-        {[
-          ['/', 'Weby'],
-          ['/wordpress', 'WordPress'],
-          ['/problemy', 'Problémy'],
-          ['/nastaveni', 'Nastavení'],
-        ].map(([href, label]) => (
-          <a href={href} class={active === href ? 'on' : ''} aria-current={active === href ? 'page' : undefined}>
-            {label}
-          </a>
-        ))}
-        {rev && <span id="live" data-rev={rev} />}
-      </header>
-      <main>{children}</main>
-    </body>
-  </html>
-);
-
-/** Answers to a form stay as they are: they show messages, and a new token, only once. */
-const page = (c: C, title: string, active: string | undefined, body: Child, status: 200 | 400 | 404 = 200) =>
-  c.html(
-    html`<!doctype html>${(
-      <Layout title={title} active={active} rev={status === 200 ? c.get('rev') : undefined}>
-        {body}
-      </Layout>
-    )}`,
-    status,
-  );
 
 const num = (n: number) => n.toLocaleString('cs-CZ');
 /** Rounded down, so a site with an outage never shows 100 %. */
@@ -243,15 +174,36 @@ web.get('/healthz', async (c) => {
 web.post('/api/report', (c) => receiveReport(c.env, c.req.raw, Date.now()));
 
 web.use(async (c, next) => {
-  const who = await authenticate(c.req.raw, c.env);
-  if ('status' in who) return c.text(who.status === 503 ? 'Přihlášení zatím není nastavené (ACCESS_TEAM_DOMAIN, ACCESS_AUD).' : 'Nemáš přístup.', who.status);
-  if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
-    const url = new URL(c.req.url);
-    if (c.req.header('origin') !== (url.hostname === 'localhost' ? url.origin : c.env.PUBLIC_URL)) return c.text('Neplatný původ požadavku.', 403);
-  }
-  c.set('email', who.email);
+  if (c.req.method !== 'GET' && c.req.method !== 'HEAD' && c.req.header('origin') !== ownOrigin(c)) return c.text('Neplatný původ požadavku.', 403);
   await next();
 });
+
+web.route('/', login);
+
+web.use(async (c, next) => {
+  const who = await authenticate(c.req.raw, c.env);
+  if ('status' in who) {
+    if (who.status === 503) return c.text('Přihlášení zatím není nastavené.', 503);
+    if (who.status === 401 && c.req.method === 'GET' && c.req.path !== '/live') return c.redirect('/prihlaseni', 302);
+    return c.text('Nemáš přístup.', who.status);
+  }
+  c.set('who', who);
+  await next();
+});
+
+const adminOnly: MiddlewareHandler<App> = async (c, next) => (c.get('who').role === 'admin' ? next() : page(c, 'Bez přístupu', undefined, <h1>Sem má přístup jen správce</h1>, 403));
+web.use('/nastaveni/*', adminOnly);
+web.use('/uzivatele/*', adminOnly);
+
+// A site the user may not see answers the same as a site that does not exist.
+web.use('/web/:id/*', async (c, next) => {
+  const who = c.get('who');
+  if (!canSee(who, c.req.param('id'))) return notFound(c);
+  if (c.req.method !== 'GET' && who.role === 'reader') return page(c, 'Bez přístupu', undefined, <h1>Tenhle web si můžeš jen prohlížet</h1>, 403);
+  await next();
+});
+
+web.route('/', account);
 
 web.get('/live.js', (c) => c.body(LIVE_JS, 200, { 'content-type': 'text/javascript; charset=utf-8' }));
 
@@ -265,7 +217,7 @@ web.use(async (c, next) => {
 
 web.get('/', async (c) => {
   const now = Date.now();
-  const sites = await listSites(c.env, now);
+  const sites = (await listSites(c.env, now)).filter((s) => canSee(c.get('who'), s.id));
   const active = sites.filter((s) => s.active);
   const down = active.filter((s) => s.last_ok === 0).length;
   const last = active.map((s) => s.last_check_at).filter(Boolean).sort().at(-1) ?? null;
@@ -392,7 +344,9 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
   const now = Date.now();
   const tz = c.env.TIMEZONE;
   const [s] = await listSites(c.env, now, id);
-  if (!s) return page(c, 'Nenalezeno', undefined, <h1>Tenhle web tu není</h1>, 404);
+  if (!s) return notFound(c);
+  const { role } = c.get('who');
+  const canEdit = role !== 'reader';
   const [incidents, traffic, wp, google] = await Promise.all([listIncidents(c.env, id, 10), siteTraffic(c.env, id, now), siteWp(c.env, id), siteGoogle(c.env, id)]);
   const [cls, label] = siteState(s);
   const connected = !!c.env.GOOGLE_SA_KEY;
@@ -420,7 +374,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
         <a href={s.url} rel="noreferrer">
           Otevřít web
         </a>
-        {s.notion_url && (
+        {s.notion_url && role === 'admin' && (
           <>
             {' · '}
             <a href={s.notion_url} rel="noreferrer">
@@ -510,12 +464,14 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
                     </td>
                     <td>{f.ignored ? <span class="mute">Ignorováno</span> : <span class={`st ${f.severity === 'critical' ? 'bad' : f.severity === 'warn' ? 'warn' : 'mute'}`}>{f.severity === 'critical' ? 'Kritické' : f.severity === 'warn' ? 'Varování' : 'Info'}</span>}</td>
                     <td class="n">
-                      <form method="post" action={`/web/${id}/nalez`}>
-                        <input type="hidden" name="key" value={f.key} />
-                        <input type="hidden" name="locator" value={f.locator} />
-                        <input type="hidden" name="ignored" value={f.ignored ? '0' : '1'} />
-                        <button class="sm">{f.ignored ? 'Vrátit' : 'Ignorovat'}</button>
-                      </form>
+                      {canEdit && (
+                        <form method="post" action={`/web/${id}/nalez`}>
+                          <input type="hidden" name="key" value={f.key} />
+                          <input type="hidden" name="locator" value={f.locator} />
+                          <input type="hidden" name="ignored" value={f.ignored ? '0' : '1'} />
+                          <button class="sm">{f.ignored ? 'Vrátit' : 'Ignorovat'}</button>
+                        </form>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -523,69 +479,74 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
             </div>
           )}
           {wp.items.length > 0 && <Items items={wp.items} />}
-          <div class="card">
-            <strong>{wp.conn ? 'Změnit připojení' : 'Připojit plugin WP Audit Reader'}</strong>
-            <p class="mute">V pluginu zapni přístup i čtecí REST routy. Použij uživatele s rolí audit_reader a jeho heslo aplikace, ne heslo správce.</p>
-            <form class="grid" method="post" action={`/web/${id}/wp`}>
-              <label>
-                Adresa WordPressu
-                <input name="base_url" type="url" required value={wp.conn?.base_url ?? new URL(s.url).origin} />
-              </label>
-              <label>
-                Uživatel
-                <input name="login" required autocomplete="off" value={wp.conn?.login ?? ''} />
-              </label>
-              <label>
-                Heslo aplikace
-                <input name="password" type="password" required autocomplete="new-password" />
-              </label>
-              <button class="pri">Ověřit a uložit</button>
-            </form>
-            {wp.conn && (
-              <form method="post" action={`/web/${id}/wp/odpojit`} style="margin-top:12px">
-                <button class="sm">Odpojit a smazat nálezy</button>
+          {canEdit && (
+            <div class="card">
+              <strong>{wp.conn ? 'Změnit připojení' : 'Připojit plugin WP Audit Reader'}</strong>
+              <p class="mute">V pluginu zapni přístup i čtecí REST routy. Použij uživatele s rolí audit_reader a jeho heslo aplikace, ne heslo správce.</p>
+              <form class="grid" method="post" action={`/web/${id}/wp`}>
+                <label>
+                  Adresa WordPressu
+                  <input name="base_url" type="url" required value={wp.conn?.base_url ?? new URL(s.url).origin} />
+                </label>
+                <label>
+                  Uživatel
+                  <input name="login" required autocomplete="off" value={wp.conn?.login ?? ''} />
+                </label>
+                <label>
+                  Heslo aplikace
+                  <input name="password" type="password" required autocomplete="new-password" />
+                </label>
+                <button class="pri">Ověřit a uložit</button>
               </form>
-            )}
-          </div>
+              {wp.conn && (
+                <form method="post" action={`/web/${id}/wp/odpojit`} style="margin-top:12px">
+                  <button class="sm">Odpojit a smazat nálezy</button>
+                </form>
+              )}
+            </div>
+          )}
         </>
       )}
 
-      <h2>Nastavení webu</h2>
-      <form class="grid card" method="post" action={`/web/${id}/nastaveni`}>
-        <label>
-          Sledovaná adresa
-          <input name="url" type="url" required value={s.url} />
-        </label>
-        <label>
-          Text, který na stránce musí být
-          <input name="expect_text" value={s.expect_text ?? ''} placeholder="nepovinné" />
-        </label>
-        <label>
-          Číslo služby Google Analytics
-          <input name="ga_property" inputmode="numeric" pattern="[0-9]+" value={s.ga_property ?? ''} placeholder="nepovinné, Správce → Podrobnosti služby" />
-        </label>
-        <label>
-          Sledování
-          <select name="active">
-            <option value="1" selected={!!s.active}>
-              Zapnuté
-            </option>
-            <option value="0" selected={!s.active}>
-              Vypnuté
-            </option>
-          </select>
-        </label>
-        <button class="pri">Uložit</button>
-      </form>
+      {canEdit && (
+        <>
+          <h2>Nastavení webu</h2>
+          <form class="grid card" method="post" action={`/web/${id}/nastaveni`}>
+            {role === 'admin' && (
+              <label>
+                Sledovaná adresa
+                <input name="url" type="url" required value={s.url} />
+              </label>
+            )}
+            <label>
+              Text, který na stránce musí být
+              <input name="expect_text" value={s.expect_text ?? ''} placeholder="nepovinné" />
+            </label>
+            {role === 'admin' && (
+              <label>
+                Číslo služby Google Analytics
+                <input name="ga_property" inputmode="numeric" pattern="[0-9]+" value={s.ga_property ?? ''} placeholder="nepovinné, Správce → Podrobnosti služby" />
+              </label>
+            )}
+            <label>
+              Sledování
+              <select name="active">
+                <option value="1" selected={!!s.active}>
+                  Zapnuté
+                </option>
+                <option value="0" selected={!s.active}>
+                  Vypnuté
+                </option>
+              </select>
+            </label>
+            <button class="pri">Uložit</button>
+          </form>
+        </>
+      )}
     </>,
     message?.error ? 400 : 200,
   );
 }
-
-const field = (form: FormData, name: string, max = 300) => {
-  const v = form.get(name);
-  return typeof v === 'string' ? v.trim().slice(0, max) : '';
-};
 
 function httpsUrl(value: string): string {
   const u = URL.canParse(value) ? new URL(value) : null;
@@ -602,8 +563,10 @@ web.post('/web/:id/nastaveni', async (c) => {
   const form = await c.req.formData();
   try {
     const active = field(form, 'active') === '1' ? 1 : 0;
-    const url = httpsUrl(field(form, 'url'));
-    const ga = field(form, 'ga_property') || null;
+    // The address and the property decide whose Google data is loaded, so only an admin may change them.
+    const kept = c.get('who').role === 'admin' ? null : await c.env.DB.prepare('SELECT url, ga_property FROM sites WHERE id = ?').bind(id).first<{ url: string; ga_property: string | null }>();
+    const url = kept ? kept.url : httpsUrl(field(form, 'url'));
+    const ga = kept ? kept.ga_property : field(form, 'ga_property') || null;
     if (ga && !/^\d{1,15}$/.test(ga)) throw new Error('Číslo služby Google Analytics má jen číslice, měřicí ID G-… sem nepatří.');
     const stmts = [
       // The old numbers belong to the old address or property, so they go before the change is saved.
@@ -647,7 +610,9 @@ web.post('/web/:id/nalez', async (c) => {
 
 web.get('/wordpress', async (c) => {
   const now = Date.now();
-  const { items, conns } = await listUpdates(c.env);
+  const all = await listUpdates(c.env);
+  const mine = (r: { site_id: string }) => canSee(c.get('who'), r.site_id);
+  const [items, conns] = [all.items.filter(mine), all.conns.filter(mine)];
   return page(
     c,
     'WordPress',
@@ -695,7 +660,7 @@ web.get('/problemy', async (c) =>
     <>
       <h1>Problémy</h1>
       <p class="mute">Nahoře ty, které trvají. Celkem posledních 100.</p>
-      <Incidents list={await listIncidents(c.env, null, 100)} tz={c.env.TIMEZONE} now={Date.now()} empty="Zatím žádný problém." />
+      <Incidents list={await listIncidents(c.env, null, 100, c.get('who').sites)} tz={c.env.TIMEZONE} now={Date.now()} empty="Zatím žádný problém." />
     </>,
   ),
 );

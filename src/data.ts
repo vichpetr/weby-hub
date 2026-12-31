@@ -58,8 +58,8 @@ export async function listSites(env: Env, now: number, id: string | null = null)
   return rows.results;
 }
 
-export async function listIncidents(env: Env, siteId: string | null, limit: number): Promise<Incident[]> {
-  const rows = await env.DB.prepare('SELECT * FROM incidents WHERE ?1 IS NULL OR site_id = ?1 ORDER BY closed_at IS NOT NULL, opened_at DESC LIMIT ?2').bind(siteId, limit).all<Incident>();
+export async function listIncidents(env: Env, siteId: string | null, limit: number, sites: string[] | null = null): Promise<Incident[]> {
+  const rows = await env.DB.prepare('SELECT * FROM incidents WHERE (?1 IS NULL OR site_id = ?1) AND (?3 IS NULL OR site_id IN (SELECT value FROM json_each(?3))) ORDER BY closed_at IS NOT NULL, opened_at DESC LIMIT ?2').bind(siteId, limit, sites && JSON.stringify(sites)).all<Incident>();
   return rows.results;
 }
 
