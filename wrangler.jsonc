@@ -11,7 +11,7 @@
   "routes": [{ "pattern": "weby.petrvich.work", "custom_domain": true }],
   "observability": { "enabled": true },
   // One cron on purpose: the free plan limits triggers per account. The minute decides the work, see src/index.ts.
-  "triggers": { "crons": ["*/5 * * * *"] },
+  "triggers": { "crons": ["* * * * *"] },
   "vars": {
     "PUBLIC_URL": "https://weby.petrvich.work",
     "TIMEZONE": "Europe/Prague",

@@ -131,18 +131,21 @@ export async function deleteConnection(env: Env, siteId: string, now: number): P
   ]);
 }
 
-/** Runs up to `maxCalls` requests of due audits. An audit continues over several cron runs, one page per request. */
-export async function runWp(env: Env, now: number, maxCalls = 6): Promise<number> {
-  await warnExpiring(env, now);
+/**
+ * Runs up to `maxCalls` requests of due audits, one after another. An audit continues over several cron runs, one page per request.
+ * The slot picks the sites of this run. It follows the rowid, which a site keeps, so two runs never work on the same audit.
+ */
+export async function runWp(env: Env, now: number, slot = { index: 0, count: 1 }, maxCalls = 6): Promise<number> {
+  if (slot.index === 0) await warnExpiring(env, now);
   let calls = 0;
   const failed = new Set<string>();
   while (calls < maxCalls) {
     const due = await env.DB.prepare(
       `SELECT c.*, s.name AS site_name FROM wp_connections c JOIN sites s ON s.id = c.site_id
-        WHERE s.active = 1 AND (c.run_id IS NOT NULL OR c.next_run_at <= ?) AND c.site_id NOT IN (SELECT value FROM json_each(?))
+        WHERE s.active = 1 AND c.rowid % ? = ? AND (c.run_id IS NOT NULL OR c.next_run_at <= ?) AND c.site_id NOT IN (SELECT value FROM json_each(?))
         ORDER BY c.run_id IS NULL, c.next_run_at LIMIT 1`,
     )
-      .bind(iso(now), JSON.stringify([...failed]))
+      .bind(slot.count, slot.index, iso(now), JSON.stringify([...failed]))
       .first<Connection>();
     if (!due) break;
     calls++;
