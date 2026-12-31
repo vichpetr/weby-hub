@@ -462,7 +462,7 @@ describe('WordPress audit', () => {
     });
     it('renews tokens, keeps them encrypted and finishes the audit', async () => {
       await approve();
-      expect(one('SELECT password_enc FROM wp_connections').password_enc).not.toContain('r1');
+      expect(one('SELECT password_enc FROM wp_connections').password_enc).not.toMatch(/"|refresh/);
       await fullRun(T0 + 2 * HOUR);
       expect(one('SELECT run_id, last_run_at, last_skipped, last_error FROM wp_connections')).toMatchObject({ run_id: null, last_skipped: '[]', last_error: null });
       expect(issued).toBe(2);
