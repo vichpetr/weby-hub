@@ -323,6 +323,13 @@ describe('WordPress audit', () => {
   const fullRun = async (now: number) => { for (let i = 0; i < 6; i++) await runWp(env, now + i * MIN, 6); };
   beforeEach(() => { tools = {}; serve(); });
 
+  it('shows how far the first audit is', async () => {
+    const overview = async () => (await web.request('http://localhost/wordpress', {}, env)).text();
+    await connect();
+    expect(await overview()).toContain('Čeká na první audit');
+    await runWp(env, T0, 2);
+    expect(await overview()).toMatch(/První audit<div class="mute">Probíhá, krok 3 z 12.*První audit ještě běží/s);
+  });
   it('stores the password encrypted and refuses wrong credentials', async () => {
     tools['self-check'] = () => Response.json({ code: 'rest_no_route' }, { status: 404 });
     await expect(connect()).rejects.toThrow('nemá zapnutou volbu');

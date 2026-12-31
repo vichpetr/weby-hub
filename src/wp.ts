@@ -10,7 +10,7 @@ const TOOLS: { name: string; batch?: number }[] = [
   { name: 'plugins-themes', batch: 10 },
   { name: 'core-integrity', batch: 1000 },
   { name: 'plugin-integrity', batch: 3 },
-  { name: 'suspicious-files', batch: 500 },
+  { name: 'suspicious-files', batch: 1000 },
   { name: 'content-scan', batch: 200 },
   { name: 'users-access', batch: 200 },
   { name: 'configuration' },
