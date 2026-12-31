@@ -19,7 +19,7 @@ export async function revision(env: Env): Promise<string> {
 export const LIVE_JS = `(() => {
   const EVERY = 30000;
   const state = document.getElementById('live');
-  let rev = null, timer = 0, busy = false;
+  let rev = state.dataset.rev, timer = 0, busy = false;
 
   const label = (at) => {
     const min = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 60000));
@@ -34,7 +34,7 @@ export const LIVE_JS = `(() => {
     if (a && a.closest('main form') && a.matches('input, select, textarea')) return true;
     if (String(getSelection())) return true;
     return [...document.querySelectorAll('main input, main textarea')].some((i) => i.type === 'checkbox' ? i.checked !== i.defaultChecked : i.type !== 'hidden' && i.value !== i.defaultValue)
-      || [...document.querySelectorAll('main select')].some((s) => [...s.options].some((o) => o.defaultSelected) && !s.options[s.selectedIndex].defaultSelected);
+      || [...document.querySelectorAll('main select')].some((s) => s.selectedIndex !== Math.max(0, [...s.options].findIndex((o) => o.defaultSelected)));
   };
 
   const get = async (url) => {
@@ -49,14 +49,14 @@ export const LIVE_JS = `(() => {
     busy = true;
     try {
       const next = (await (await get('/live')).json()).rev;
-      if (rev !== null && next !== rev) {
+      if (next !== rev) {
         if (editing()) { show('Čeká nový stav'); return; }
         const doc = new DOMParser().parseFromString(await (await get(location.href)).text(), 'text/html');
         if (editing()) { show('Čeká nový stav'); return; }
         document.querySelector('main').replaceWith(doc.querySelector('main'));
         document.title = doc.title;
+        rev = doc.getElementById('live').dataset.rev;
       }
-      rev = next;
       show('Živě, ' + new Date().toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' }));
     } catch {
       show('Bez spojení, obnov stránku', true);

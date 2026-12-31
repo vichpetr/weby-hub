@@ -11,7 +11,7 @@ import { createReportSource, receiveReport } from './sources';
 import { duration, errorText, formatLocal, iso } from './util';
 import { deleteConnection, describe, saveConnection, updateWpIncident } from './wp';
 
-type App = { Bindings: Env; Variables: { email: string } };
+type App = { Bindings: Env; Variables: { email: string; rev?: string } };
 type C = Context<App>;
 
 const STALE_TICK_MS = 20 * 60_000;
@@ -41,7 +41,7 @@ td .st{white-space:nowrap}
 @media (max-width:760px){.site{grid-template-columns:1fr 1fr}.site>:first-child{grid-column:1/-1}}
 `;
 
-const Layout: FC<{ title: string; active?: string; live: boolean; children?: Child }> = ({ title, active, live, children }) => (
+const Layout: FC<{ title: string; active?: string; rev?: string; children?: Child }> = ({ title, active, rev, children }) => (
   <html lang="cs">
     <head>
       <meta charset="utf-8" />
@@ -49,7 +49,7 @@ const Layout: FC<{ title: string; active?: string; live: boolean; children?: Chi
       <meta name="robots" content="noindex" />
       <title>{title} · Weby hub</title>
       <style>{raw(CSS)}</style>
-      {live && <script src="/live.js" defer />}
+      {rev && <script src="/live.js" defer />}
     </head>
     <body>
       <header>
@@ -64,7 +64,7 @@ const Layout: FC<{ title: string; active?: string; live: boolean; children?: Chi
             {label}
           </a>
         ))}
-        {live && <span id="live" />}
+        {rev && <span id="live" data-rev={rev} />}
       </header>
       <main>{children}</main>
     </body>
@@ -75,7 +75,7 @@ const Layout: FC<{ title: string; active?: string; live: boolean; children?: Chi
 const page = (c: C, title: string, active: string | undefined, body: Child, status: 200 | 400 | 404 = 200) =>
   c.html(
     html`<!doctype html>${(
-      <Layout title={title} active={active} live={status === 200 && c.req.method === 'GET'}>
+      <Layout title={title} active={active} rev={status === 200 ? c.get('rev') : undefined}>
         {body}
       </Layout>
     )}`,
@@ -206,6 +206,12 @@ web.use(async (c, next) => {
 web.get('/live.js', (c) => c.body(LIVE_JS, 200, { 'content-type': 'text/javascript; charset=utf-8' }));
 
 web.get('/live', async (c) => c.json({ rev: await revision(c.env) }));
+
+// Taken before the page reads its data, so a change in between causes one more refresh and is never missed.
+web.use(async (c, next) => {
+  if (c.req.method === 'GET') c.set('rev', await revision(c.env));
+  await next();
+});
 
 web.get('/', async (c) => {
   const now = Date.now();

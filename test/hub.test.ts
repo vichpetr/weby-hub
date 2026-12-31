@@ -342,7 +342,9 @@ describe('pages and cron', () => {
   });
   it('refreshes read pages but not answers to a form', async () => {
     expect(() => new Function(LIVE_JS)).not.toThrow();
-    expect(await (await web.request('http://localhost/nastaveni', {}, env)).text()).toContain('src="/live.js"');
+    const settings = await (await web.request('http://localhost/nastaveni', {}, env)).text();
+    expect(settings).toContain('src="/live.js"');
+    expect(settings).toContain(`data-rev="${await revision(env)}"`);
     const r = await web.request('http://localhost/nastaveni/zdroj', { method: 'POST', headers: { origin: 'http://localhost' }, body: new URLSearchParams({ name: 'Záloha', hours: '2' }) }, env);
     const answer = await r.text();
     expect(answer).toContain('whb_');
