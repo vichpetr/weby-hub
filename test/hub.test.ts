@@ -273,6 +273,14 @@ describe('google', () => {
     await runGoogle(env, T0);
     expect(one('SELECT search_error FROM google_stats').search_error).toBe('GOOGLE_SA_KEY není platný JSON');
   });
+  it('counts small sources in their channel', async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => ({ dimensionValues: [{ value: 'Referral' }, { value: `web${i}.cz` }], metricValues: [{ value: '2' }] }));
+    google((url) => (url.includes('analyticsdata') ? Response.json({ rows }) : undefined));
+    await runGoogle(env, T0);
+    const sources = JSON.parse(one('SELECT sources FROM google_stats').sources);
+    expect(sources).toHaveLength(51);
+    expect(sources.at(-1)).toEqual({ host: '', channel: 'link', n: 20 });
+  });
   it('names a site the account cannot see', async () => {
     google((url) => (url.endsWith('/sites') ? Response.json({}) : undefined));
     await runGoogle(env, T0);

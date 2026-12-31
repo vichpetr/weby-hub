@@ -100,13 +100,17 @@ async function loadSources(token: string, property: string): Promise<SourceRow[]
     dimensions: [{ name: 'sessionDefaultChannelGroup' }, { name: 'sessionSource' }],
     metrics: [{ name: 'sessions' }],
     orderBys: [{ metric: { metricName: 'sessions' }, desc: true }],
-    limit: 50,
+    limit: 10_000,
   });
-  return rows.map(({ dimensionValues: [group, source], metricValues: [sessions] }) => ({
+  const all = rows.map(({ dimensionValues: [group, source], metricValues: [sessions] }) => ({
     host: source.value.startsWith('(') ? '' : source.value,
     channel: sourceChannel(group.value, source.value),
     n: Number(sessions.value),
   }));
+  // Names of small sources are not stored, their visits still count in the channel.
+  const rest = new Map<Channel, number>();
+  for (const r of all.splice(50)) rest.set(r.channel, (rest.get(r.channel) ?? 0) + r.n);
+  return [...all, ...[...rest].map(([channel, n]) => ({ host: '', channel, n }))];
 }
 
 /** Refreshes the site that has waited longest, one per run, each about once a day. */
