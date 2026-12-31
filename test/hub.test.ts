@@ -178,7 +178,7 @@ describe('traffic', () => {
   it('loads days saved before the split once more', async () => {
     db.raw.exec("UPDATE sites SET active = 0 WHERE id <> 'izodiamant'");
     db.raw.exec("INSERT INTO traffic_daily (site_id, day, requests, visits) VALUES ('izodiamant', '2026-12-24', 1, 1)");
-    mockFetch(() => Response.json({ data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], clients: [], referrers: [] }] } } }));
+    mockFetch(() => Response.json({ data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], agents: [], clients: [], referrers: [] }] } } }));
     await runTraffic(env, T0);
     expect(one('SELECT day, visits, visits_human, split FROM traffic_daily')).toEqual({ day: '2026-12-24', visits: 4, visits_human: 0, split: 1 });
   });
@@ -187,7 +187,7 @@ describe('traffic', () => {
     mockFetch(() => Response.json({ data: null, errors: [{ message: 'not authorized' }] }));
     expect(await runTraffic(env, T0)).toBe(0);
     expect(one("SELECT last_error, last_ok_at FROM sources WHERE id = 'traffic:izodiamant'")).toEqual({ last_error: 'not authorized', last_ok_at: null });
-    mockFetch(() => Response.json({ data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], clients: [], referrers: [] }] } }, errors: null }));
+    mockFetch(() => Response.json({ data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], agents: [], clients: [], referrers: [] }] } }, errors: null }));
     for (let i = 0; i < 9; i++) await runTraffic(env, T0 + i);
     expect(all('SELECT day FROM traffic_daily ORDER BY day').map((r) => r.day)).toEqual(['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30']);
     expect(one("SELECT last_error FROM sources WHERE id = 'traffic:izodiamant'").last_error).toBeNull();
@@ -197,7 +197,7 @@ describe('traffic', () => {
     let asked = 0;
     const answers = [
       { data: null, errors: [{ message: "zone 'x' does not have access to the field 'clientrefererhost' from the path" }] },
-      { data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], clients: [{ count: 3, dimensions: { userAgent: 'GPTBot/1', clientIP: '1' } }] }] } }, errors: null },
+      { data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], agents: [{ count: 3, dimensions: { userAgent: 'GPTBot/1' } }], clients: [] }] } }, errors: null },
     ];
     mockFetch(() => Response.json(answers[asked++]));
     expect(await runTraffic(env, T0)).toBe(1);

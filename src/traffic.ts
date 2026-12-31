@@ -25,6 +25,7 @@ export function trafficQuery(zone: string, hosts: string[], day: string, without
   const client = ['userAgent', 'clientCountryName', 'edgeResponseContentTypeName', 'clientIP', 'verifiedBotCategory'].filter((f) => !without.includes(f));
   return `{ viewer { zones(filter: {zoneTag: "${zone}"}) {
     total: httpRequestsAdaptiveGroups(limit: 1, ${filter}) { count sum { visits } }
+    agents: httpRequestsAdaptiveGroups(limit: ${PAGE}, ${filter}, orderBy: [count_DESC]) { count dimensions { userAgent } }
     clients: httpRequestsAdaptiveGroups(limit: ${CLIENT_PAGE}, ${filter}, orderBy: [count_DESC]) { count sum { visits } dimensions { ${client.join(' ')} } }
     ${without.includes('clientRefererHost') ? '' : `referrers: httpRequestsAdaptiveGroups(limit: ${PAGE}, ${filter}, orderBy: [sum_visits_DESC]) { count sum { visits } dimensions { clientRefererHost } }`}
   } } }`;
@@ -96,7 +97,7 @@ export function summarize(agents: Group[], referrers: Group[], ownHosts: string[
   return { bots: [...bots.values()], refs: [...refs.values()].sort((a, b) => b.visits - a.visits).slice(0, 50) };
 }
 
-type Zone = { total: Group[]; clients: Group[]; referrers?: Group[] };
+type Zone = { total: Group[]; agents: Group[]; clients: Group[]; referrers?: Group[] };
 
 async function loadZone(token: string, query: string): Promise<{ zone?: Zone; error?: string }> {
   const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
@@ -139,7 +140,7 @@ export async function runTraffic(env: Env, now: number, limit = 3): Promise<numb
       }
       if (error) throw new Error(error);
       if (!zone) throw new Error('Token nevidí zónu webu');
-      const { bots, refs } = summarize(zone.clients, zone.referrers ?? [], hosts);
+      const { bots, refs } = summarize(zone.agents, zone.referrers ?? [], hosts);
       const split = splitVisits(zone.clients);
       await env.DB.batch([
         env.DB.prepare(
