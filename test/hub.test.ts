@@ -320,9 +320,35 @@ describe('WordPress audit', () => {
       return out instanceof Response ? out : Response.json(out);
     });
   const connect = () => saveConnection(env, 'ms-svetylko', 'https://www.svetylko.com/', 'hub', 'tajne heslo', T0);
-  const fullRun = async (now: number) => { for (let i = 0; i < 6; i++) await runWp(env, now + i * MIN, 6); };
+  const fullRun = async (now: number) => { for (let i = 0; i < 6; i++) await runWp(env, now + i * MIN); };
   beforeEach(() => { tools = {}; serve(); });
 
+  it('shows how far the first audit is', async () => {
+    const overview = async () => (await web.request('http://localhost/wordpress', {}, env)).text();
+    await connect();
+    expect(await overview()).toContain('Čeká na první audit');
+    await runWp(env, T0, undefined, 2);
+    expect(await overview()).toMatch(/První audit<div class="mute">Probíhá, krok 3 z 12.*První audit ještě běží/s);
+  });
+  it('audits sites side by side, each in its own minute', async () => {
+    await connect();
+    await saveConnection(env, 'zs-svetlo', 'https://www.zssvetlo.cz', 'hub', 'tajne heslo', T0);
+    const asked: string[] = [];
+    const answer = globalThis.fetch;
+    mockFetch((u, init) => {
+      if (!u.includes('/wp-json/')) return new Response('');
+      asked.push(new URL(u).host);
+      return u.includes('svetylko') ? new Response('', { status: 500 }) : answer(u.replace('www.zssvetlo.cz', 'www.svetylko.com'), init);
+    });
+    await tick(env, T0 + 2 * MIN);
+    await tick(env, T0 + 3 * MIN);
+    expect(asked).toEqual(['www.svetylko.com', ...Array(6).fill('www.zssvetlo.cz')]);
+    for (let m = 4; m < 17; m++) await tick(env, T0 + m * MIN);
+    expect(asked).toHaveLength(7);
+    await tick(env, T0 + 18 * MIN);
+    expect(asked).toHaveLength(13);
+    expect(all('SELECT site_id FROM wp_connections WHERE last_run_at IS NOT NULL')).toEqual([{ site_id: 'zs-svetlo' }]);
+  });
   it('stores the password encrypted and refuses wrong credentials', async () => {
     tools['self-check'] = () => Response.json({ code: 'rest_no_route' }, { status: 404 });
     await expect(connect()).rejects.toThrow('nemá zapnutou volbu');
@@ -381,12 +407,12 @@ describe('WordPress audit', () => {
   it('skips a tool that keeps failing, finishes the rest, and gives up for a day when nothing works', async () => {
     tools['content-scan'] = () => new Response('gateway', { status: 504 });
     await connect();
-    for (let i = 0; i < 12; i++) await runWp(env, T0 + i * MIN, 6);
+    for (let i = 0; i < 12; i++) await runWp(env, T0 + i * MIN);
     const c = one('SELECT run_id, last_skipped, last_error FROM wp_connections');
     expect(c).toMatchObject({ run_id: null, last_skipped: '["content-scan"]' });
     expect(c.last_error).toContain('504');
     tools['self-check'] = () => Response.json({ code: 'audit_reader_disabled' }, { status: 403 });
-    for (let i = 0; i < 5; i++) await runWp(env, T0 + 25 * HOUR + i * MIN, 6);
+    for (let i = 0; i < 5; i++) await runWp(env, T0 + 25 * HOUR + i * MIN);
     expect(one('SELECT next_run_at FROM wp_connections').next_run_at > iso(T0 + 48 * HOUR)).toBe(true);
     expect(one("SELECT last_error FROM sources WHERE kind = 'wp'").last_error).toContain('vypnutý');
     db.raw.exec("DELETE FROM sources WHERE kind <> 'wp'");

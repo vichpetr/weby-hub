@@ -10,7 +10,7 @@ Přehled a hlídání webů ve správě. Jeden Cloudflare Worker (Hono, D1) na `
 | Ticho: zdroj přestal posílat data | 15 min | `src/sources.ts` |
 | Návštěvnost s odhadem lidí a robotů, zdroje návštěv a AI roboti z Cloudflare GraphQL (posledních 7 dní se doplní samo) | denně | `src/traffic.ts`, `src/bots.ts` |
 | Hledané výrazy ze Search Console a zdroje návštěv z Google Analytics (nepovinné, posledních 28 dní) | denně | `src/google.ts` |
-| Audit WordPressu přes čtecí REST routy pluginu [wp-audit-reader](https://github.com/vichpetr/wp-audit-reader) | denně, po částech | `src/wp.ts` |
+| Audit WordPressu přes čtecí REST routy pluginu [wp-audit-reader](https://github.com/vichpetr/wp-audit-reader) | denně, po částech, každý web zvlášť vedle ostatních | `src/wp.ts` |
 | Hlášení vlastních aplikací a úloh, `POST /api/report` | podle aplikace | `src/sources.ts` |
 | E-mail při problému, po vyřešení a denní souhrn od 7:00 | 5 min | `src/notify.ts` |
 
@@ -121,4 +121,4 @@ npm run dev        # http://localhost:8787, přihlášení se přeskočí
 npm test && npm run typecheck
 ```
 
-Cron ručně: `curl "localhost:8787/cdn-cgi/handler/scheduled?cron=*/5+*+*+*+*"`. Práci vybírá minuta spuštění, viz `src/index.ts`.
+Cron ručně: `curl "localhost:8787/cdn-cgi/handler/scheduled?cron=*+*+*+*+*"`. Práci vybírá minuta spuštění, viz `src/index.ts`.

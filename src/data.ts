@@ -137,9 +137,9 @@ export async function listUpdates(env: Env) {
         ORDER BY i.vuln = 'known' DESC, s.name, i.name`,
     ).all<WpItem & { site_id: string; site_name: string }>(),
     env.DB.prepare(
-      `SELECT s.id AS site_id, s.name AS site_name, c.base_url, c.wp_version, c.php_version, c.core_update, c.last_run_at, c.last_error, c.site_id IS NOT NULL AS connected
+      `SELECT s.id AS site_id, s.name AS site_name, c.base_url, c.wp_version, c.php_version, c.core_update, c.run_id, c.tool_index, c.last_run_at, c.last_error, c.site_id IS NOT NULL AS connected
          FROM sites s LEFT JOIN wp_connections c ON c.site_id = s.id WHERE s.platform = 'wordpress' AND s.active = 1 ORDER BY s.name`,
-    ).all<{ site_id: string; site_name: string; base_url: string | null; wp_version: string | null; php_version: string | null; core_update: string | null; last_run_at: string | null; last_error: string | null; connected: number }>(),
+    ).all<{ site_id: string; site_name: string; base_url: string | null; wp_version: string | null; php_version: string | null; core_update: string | null; run_id: string | null; tool_index: number; last_run_at: string | null; last_error: string | null; connected: number }>(),
   ]);
   return { items: items.results, conns: conns.results };
 }

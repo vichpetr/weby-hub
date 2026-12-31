@@ -697,7 +697,8 @@ web.get('/wordpress', async (c) => {
               </td>
               <td>{w.php_version ?? '–'}</td>
               <td>
-                {w.connected ? <Ago at={w.last_run_at} now={now} /> : '–'}
+                {!w.connected ? '–' : w.last_run_at ? <Ago at={w.last_run_at} now={now} /> : w.run_id ? 'První audit' : 'Čeká na první audit'}
+                {w.run_id && <div class="mute">Probíhá, krok {w.tool_index + 1} z 12</div>}
                 {w.last_error && <span class="k bad">{w.last_error}</span>}
               </td>
             </tr>
@@ -705,7 +706,7 @@ web.get('/wordpress', async (c) => {
         </table>
       </div>
       <h2>Čekající aktualizace a zranitelnosti</h2>
-      {items.length ? <Items items={items} /> : <div class="card mute">{conns.some((w) => w.last_run_at) ? 'Nic nečeká.' : 'Zatím neproběhl žádný audit.'}</div>}
+      {items.length ? <Items items={items} /> : <div class="card mute">{conns.some((w) => w.last_run_at) ? 'Nic nečeká.' : conns.some((w) => w.run_id) ? 'První audit ještě běží.' : 'Zatím neproběhl žádný audit.'}</div>}
     </>,
   );
 });
