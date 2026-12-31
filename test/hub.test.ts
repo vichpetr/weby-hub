@@ -1,13 +1,13 @@
 import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authenticate } from '../src/access';
-import { classifyBot, classifyReferrer } from '../src/bots';
+import { classifyBot, classifyReferrer, isDeclaredBot } from '../src/bots';
 import type { Env } from '../src/env';
 import { tick } from '../src/index';
 import { LIVE_JS, revision } from '../src/live';
 import { mailIncidents, mailSummary } from '../src/notify';
 import { createReportSource, receiveReport, runSilence } from '../src/sources';
-import { runTraffic, summarize, trafficQuery } from '../src/traffic';
+import { runTraffic, splitVisits, summarize, trafficQuery } from '../src/traffic';
 import { checkOnce, runUptime } from '../src/uptime';
 import { decrypt, encrypt, iso, localParts } from '../src/util';
 import { web } from '../src/web';
@@ -95,7 +95,7 @@ describe('uptime', () => {
     mailFails = false;
     await mailIncidents(env, T0 + MIN);
     expect(mails).toHaveLength(1);
-    expect(mails[0].subject).toContain('(+9)');
+    expect(mails[0].subject).toContain('(+10)');
   });
 });
 
@@ -156,12 +156,38 @@ describe('traffic', () => {
     expect(s.bots).toEqual([{ bot: 'GPTBot', purpose: 'training', requests: 7 }]);
     expect(s.refs).toEqual([{ host: 'claude.ai', channel: 'ai', visits: 2 }]);
   });
+  it('tells people, masked and declared bots apart', () => {
+    const chrome = 'Mozilla/5.0 (Windows NT 10.0) Chrome/143.0 Safari/537.36';
+    const g = (clientIP: string | undefined, userAgent: string, type: string, visits: number, more = {}) => ({ count: 1, sum: { visits }, dimensions: { clientIP, userAgent, edgeResponseContentTypeName: type, clientCountryName: 'CZ', verifiedBotCategory: '', ...more } });
+    const rows = [
+      g('1', chrome, 'html', 2), g('1', chrome, 'js', 0),
+      g('2', chrome, 'html', 1, { clientCountryName: 'DE' }), g('2', chrome, 'css', 0, { clientCountryName: 'DE' }),
+      g('3', chrome, 'html', 5), g('3', chrome, 'json', 0),
+      g('4', chrome, 'html', 7, { verifiedBotCategory: 'Page Preview' }), g('4', chrome, 'js', 0, { verifiedBotCategory: 'Page Preview' }),
+      g('5', 'curl/8', 'html', 9),
+    ];
+    expect(splitVisits(rows)).toEqual({ human: 3, humanCz: 2, masked: 5 });
+    const old = chrome.replace('143', '122');
+    const many = { ...g('7', chrome, 'html', 30), count: 40 };
+    expect(splitVisits([...rows, g('6', old, 'html', 4), g('6', old, 'js', 0), many, g('7', chrome, 'js', 0)])).toEqual({ human: 3, humanCz: 2, masked: 39 });
+    expect(splitVisits([g('6', old, 'html', 4), g('6', old, 'js', 0), g('8', chrome.replace('143', '999'), 'html', 0)])).toEqual({ human: 4, humanCz: 4, masked: 0 });
+    expect(splitVisits([])).toEqual({ human: 0, humanCz: 0, masked: 0 });
+    expect(splitVisits([g(undefined, chrome, 'html', 1)])).toBeNull();
+    expect(['Mozilla/5.0 (Linux; Android 14; CUBOT P80) Chrome/143', 'Mozilla/5.0 (compatible; AhrefsBot/7)', 'Mozilla/5.0 HeadlessChrome/143', ''].map(isDeclaredBot)).toEqual([false, true, true, true]);
+  });
+  it('loads days saved before the split once more', async () => {
+    db.raw.exec("UPDATE sites SET active = 0 WHERE id <> 'izodiamant'");
+    db.raw.exec("INSERT INTO traffic_daily (site_id, day, requests, visits) VALUES ('izodiamant', '2026-12-24', 1, 1)");
+    mockFetch(() => Response.json({ data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], clients: [], referrers: [] }] } } }));
+    await runTraffic(env, T0);
+    expect(one('SELECT day, visits, visits_human, split FROM traffic_daily')).toEqual({ day: '2026-12-24', visits: 4, visits_human: 0, split: 1 });
+  });
   it('fills the last seven days and records an API error', async () => {
     db.raw.exec("UPDATE sites SET active = 0 WHERE id <> 'izodiamant'");
     mockFetch(() => Response.json({ data: null, errors: [{ message: 'not authorized' }] }));
     expect(await runTraffic(env, T0)).toBe(0);
     expect(one("SELECT last_error, last_ok_at FROM sources WHERE id = 'traffic:izodiamant'")).toEqual({ last_error: 'not authorized', last_ok_at: null });
-    mockFetch(() => Response.json({ data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], agents: [], referrers: [] }] } }, errors: null }));
+    mockFetch(() => Response.json({ data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], clients: [], referrers: [] }] } }, errors: null }));
     for (let i = 0; i < 9; i++) await runTraffic(env, T0 + i);
     expect(all('SELECT day FROM traffic_daily ORDER BY day').map((r) => r.day)).toEqual(['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30']);
     expect(one("SELECT last_error FROM sources WHERE id = 'traffic:izodiamant'").last_error).toBeNull();
@@ -171,12 +197,12 @@ describe('traffic', () => {
     let asked = 0;
     const answers = [
       { data: null, errors: [{ message: "zone 'x' does not have access to the field 'clientrefererhost' from the path" }] },
-      { data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], agents: [{ count: 3, dimensions: { userAgent: 'GPTBot/1' } }] }] } }, errors: null },
+      { data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], clients: [{ count: 3, dimensions: { userAgent: 'GPTBot/1', clientIP: '1' } }] }] } }, errors: null },
     ];
     mockFetch(() => Response.json(answers[asked++]));
     expect(await runTraffic(env, T0)).toBe(1);
     expect(asked).toBe(2);
-    expect(trafficQuery('a'.repeat(32), ['a.cz'], '2026-12-30', false)).not.toContain('clientRefererHost');
+    expect(trafficQuery('a'.repeat(32), ['a.cz'], '2026-12-30', ['clientRefererHost'])).not.toContain('clientRefererHost');
     expect(one('SELECT visits FROM traffic_daily').visits).toBe(4);
     expect(one('SELECT bot, requests FROM bots_daily')).toEqual({ bot: 'GPTBot', requests: 3 });
   });

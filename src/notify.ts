@@ -61,18 +61,19 @@ export async function mailSummary(env: Env, now: number): Promise<boolean> {
     env.DB.prepare('SELECT title, opened_at FROM incidents WHERE closed_at IS NULL ORDER BY opened_at').all<{ title: string; opened_at: string }>(),
     env.DB.prepare(
       `SELECT s.name, (SELECT AVG(ok) FROM checks c WHERE c.site_id = s.id AND c.at >= ?1) AS up,
-              (SELECT visits FROM traffic_daily t WHERE t.site_id = s.id AND t.day = ?2) AS visits
+              (SELECT visits FROM traffic_daily t WHERE t.site_id = s.id AND t.day = ?2) AS visits,
+              (SELECT visits_human FROM traffic_daily t WHERE t.site_id = s.id AND t.day = ?2) AS human
          FROM sites s WHERE s.active = 1 ORDER BY s.name`,
     )
       .bind(since, since.slice(0, 10))
-      .all<{ name: string; up: number | null; visits: number | null }>(),
+      .all<{ name: string; up: number | null; visits: number | null; human: number | null }>(),
     env.DB.prepare(
       `SELECT s.name, COUNT(*) AS n FROM wp_items i JOIN sites s ON s.id = i.site_id WHERE i.update_to IS NOT NULL AND s.active = 1 GROUP BY s.id`,
     ).all<{ name: string; n: number }>(),
   ]);
   const siteLines = sites.results.map((s) => {
     const up = s.up === null ? 'zatím neměřeno' : `dostupnost ${(Math.floor(s.up * 1000) / 10).toLocaleString('cs-CZ')} %`;
-    return `${s.name}: ${up}${s.visits === null ? '' : `, návštěv ${s.visits}`}`;
+    return `${s.name}: ${up}${s.visits === null ? '' : `, návštěv ${s.visits}${s.human === null ? '' : `, z toho nejspíš lidé ${s.human}`}`}`;
   });
   const n = open.results.length;
   await send(env, n ? `Weby: otevřené problémy (${n})` : 'Weby: vše v pořádku', [

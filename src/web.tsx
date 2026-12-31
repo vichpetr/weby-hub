@@ -3,7 +3,7 @@ import { html, raw } from 'hono/html';
 import type { Child, FC } from 'hono/jsx';
 import { authenticate } from './access';
 import { CHANNEL_LABEL, PURPOSE_LABEL, type Channel, type Purpose } from './bots';
-import { listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem } from './data';
+import { listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem, type TrafficDay } from './data';
 import type { Env } from './env';
 import type { Incident } from './incidents';
 import { LIVE_JS, revision } from './live';
@@ -17,8 +17,8 @@ type C = Context<App>;
 const STALE_TICK_MS = 20 * 60_000;
 
 const CSS = `
-:root{--bg:#F4F4F1;--card:#fff;--ink:#16181D;--mute:#5B606B;--line:#DCDDD8;--soft:#F0F0EC;--link:#1F4FB8;--bad:#B3261E;--warn:#8F4A0C;--good:#2D6B47;--badbg:#FBEAEA;--okbg:#EAF5EE;color-scheme:light}
-@media (prefers-color-scheme:dark){:root{--bg:#121317;--card:#1C1E24;--ink:#ECEDEF;--mute:#A3A8B3;--line:#33363F;--soft:#282B32;--link:#8FB0FF;--bad:#FF9A92;--warn:#F2B47C;--good:#86CFA2;--badbg:#3A1D1C;--okbg:#17301F;color-scheme:dark}}
+:root{--bg:#F4F4F1;--card:#fff;--ink:#16181D;--mute:#5B606B;--line:#DCDDD8;--soft:#F0F0EC;--link:#1F4FB8;--bad:#B3261E;--warn:#8F4A0C;--good:#2D6B47;--bot:#B4B8C1;--badbg:#FBEAEA;--okbg:#EAF5EE;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#121317;--card:#1C1E24;--ink:#ECEDEF;--mute:#A3A8B3;--line:#33363F;--soft:#282B32;--link:#8FB0FF;--bad:#FF9A92;--warn:#F2B47C;--good:#86CFA2;--bot:#565B68;--badbg:#3A1D1C;--okbg:#17301F;color-scheme:dark}}
 *{box-sizing:border-box}body{margin:0;font:15px/1.5 Inter,system-ui,-apple-system,sans-serif;color:var(--ink);background:var(--bg)}
 a{color:var(--link)}header{background:#16181D;padding:4px 16px;display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center}
 header a{color:#D5D7DC;text-decoration:none;padding:10px 2px;border-bottom:2px solid transparent}header a.on{color:#fff;font-weight:600;border-color:#6E9BFF}header b{color:#fff;margin-right:8px}#live{margin-left:auto;color:#A3A8B3;font-size:13px}#live.off{color:#FF9A92}
@@ -35,7 +35,7 @@ form.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220
 input,select{font:inherit;font-size:16px;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:9px 11px;width:100%;min-height:44px}
 button{font:inherit;font-weight:600;min-height:44px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:0 16px;cursor:pointer}button.pri{background:#1F4FB8;border-color:#1F4FB8;color:#fff}button.sm{min-height:36px;padding:0 10px;font-size:13px;font-weight:500}
 :focus-visible{outline:3px solid #6E9BFF;outline-offset:2px}.msg{border-radius:10px;padding:10px 14px;margin-bottom:14px;background:var(--okbg);overflow-wrap:anywhere}.msg.err{background:var(--badbg)}code{font-size:13px;overflow-wrap:anywhere}
-.bars{display:flex;align-items:flex-end;gap:2px;height:96px}.bars i{flex:1;background:var(--link);border-radius:2px 2px 0 0;min-height:1px}
+.bars{display:flex;align-items:flex-end;gap:2px;height:96px}.bars i{flex:1;display:flex;align-items:flex-end;background:var(--bot);border-radius:2px 2px 0 0;min-height:1px}.bars b{flex:1;background:var(--link);min-height:1px}.bars+p{margin:6px 0 10px}.dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:8px;background:var(--bot)}.dot.people{background:var(--link)}
 td .st{white-space:nowrap}
 @media (max-width:480px){header{gap:4px 18px}header b{display:none}}
 @media (max-width:760px){.site{grid-template-columns:1fr 1fr}.site>:first-child{grid-column:1/-1}}
@@ -109,13 +109,62 @@ function siteState(s: SiteView): [cls: string, label: string] {
 const Trend: FC<{ s: SiteView }> = ({ s }) => {
   if (s.visits7 === null) return <>–</>;
   // Only two full weeks are comparable.
-  const comparable = s.days7 === 7 && s.daysPrev === 7 && !!s.visitsPrev;
-  const diff = comparable ? Math.round(((s.visits7 - s.visitsPrev!) / s.visitsPrev!) * 100) : null;
+  const [n, prev] = s.humans7 === null ? [s.visits7, s.visitsPrev] : [s.humans7, s.humansPrev];
+  const diff = s.days7 === 7 && s.daysPrev === 7 && prev ? Math.round(((n - prev) / prev) * 100) : null;
   return (
     <>
-      {num(s.visits7)}
+      {num(n)}
       {diff !== null && <span class="mute"> ({diff > 0 ? '+' : ''}{diff} %)</span>}
+      {s.humans7 !== null && <span class="k">z {num(s.visits7)} návštěv</span>}
     </>
+  );
+};
+
+/** Days as bars, people at the bottom and everything else above them. */
+const Visits: FC<{ days: TrafficDay[] }> = ({ days }) => {
+  const max = Math.max(1, ...days.map((d) => d.visits));
+  const total = days.reduce((a, d) => a + d.visits, 0);
+  const known = days.filter((d) => d.human !== null);
+  const sum = (f: (d: TrafficDay) => number) => known.reduce((a, d) => a + f(d), 0);
+  const people = sum((d) => d.human!);
+  const masked = sum((d) => d.masked!);
+  const cz = sum((d) => d.cz!);
+  const rows: [cls: string, label: string, note: string, n: number][] = [
+    ['people', 'Nejspíš lidé', `Aktuální prohlížeč, který načetl i skripty nebo styly stránky. Z Česka ${num(cz)}.`, people],
+    ['', 'Nejspíš skrytí roboti', 'Tváří se jako prohlížeč, ale dávno zastaralý, nebo stahují jen text stránky.', masked],
+    ['', 'Přiznaní roboti', 'Vyhledávače, AI, nástroje a kontroly dostupnosti.', Math.max(0, sum((d) => d.visits) - people - masked)],
+  ];
+  return (
+    <div class="card">
+      <div class="bars" role="img" aria-label={`Návštěvy po dnech, celkem ${num(total)}, nejvíc za den ${num(max)}`}>
+        {days.map((d) => (
+          <i style={`height:${Math.round((d.visits / max) * 100)}%`} title={`${d.day}: ${num(d.visits)} návštěv, ${d.human === null ? 'lidé nerozlišeni' : `nejspíš lidé ${num(d.human)}`}`}>
+            {!!d.human && <b style={`height:${(d.human / d.visits) * 100}%`} />}
+          </i>
+        ))}
+      </div>
+      <p class="mute">
+        Celkem {num(total)} návštěv, nejvíc {num(max)} za den.
+        {known.length < days.length && ` Lidé a roboti jsou rozlišení u ${known.length} z ${days.length} dnů.`}
+      </p>
+      {known.length > 0 && (
+        <>
+          <table>
+            {rows.map(([cls, label, note, n]) => (
+              <tr>
+                <td>
+                  <span class={`dot ${cls}`} />
+                  {label}
+                  <span class="k">{note}</span>
+                </td>
+                <td class="n">{num(n)}</td>
+              </tr>
+            ))}
+          </table>
+          <span class="mute">Je to odhad z dat Cloudflare. Robot s opravdovým prohlížečem se počítá mezi lidi, člověk se stránkou uloženou v prohlížeči může chybět.</span>
+        </>
+      )}
+    </div>
   );
 };
 
@@ -242,7 +291,7 @@ web.get('/', async (c) => {
                 {s.uptime30 === null ? '–' : pct(s.uptime30)}
               </span>
               <span>
-                <span class="k">Návštěvy 7 dní</span>
+                <span class="k">{s.humans7 === null ? 'Návštěvy 7 dní' : 'Nejspíš lidé 7 dní'}</span>
                 <Trend s={s} />
               </span>
               <span>
@@ -268,7 +317,6 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
   if (!s) return page(c, 'Nenalezeno', undefined, <h1>Tenhle web tu není</h1>, 404);
   const [incidents, traffic, wp] = await Promise.all([listIncidents(c.env, id, 10), siteTraffic(c.env, id, now), siteWp(c.env, id)]);
   const [cls, label] = siteState(s);
-  const max = Math.max(1, ...traffic.days.map((d) => d.visits));
   const channels = new Map<string, number>();
   for (const r of traffic.refs) channels.set(r.channel, (channels.get(r.channel) ?? 0) + r.n);
   const skipped = wp.conn ? (JSON.parse(wp.conn.last_skipped) as string[]) : [];
@@ -315,16 +363,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
       {traffic.days.length > 0 && (
         <>
           <h2>Návštěvnost za 30 dní</h2>
-          <div class="card">
-            <div class="bars" role="img" aria-label={`Návštěvy po dnech, celkem ${num(traffic.days.reduce((a, d) => a + d.visits, 0))}, nejvíc za den ${num(max)}`}>
-              {traffic.days.map((d) => (
-                <i style={`height:${Math.round((d.visits / max) * 100)}%`} title={`${d.day}: ${num(d.visits)}`} />
-              ))}
-            </div>
-            <span class="mute">
-              Celkem {num(traffic.days.reduce((a, d) => a + d.visits, 0))} návštěv, nejvíc {num(max)} za den. Měří Cloudflare včetně robotů, proto čísla bývají vyšší než v Google Analytics.
-            </span>
-          </div>
+          <Visits days={traffic.days} />
           <div class="two">
             <div class="card">
               <strong>Odkud lidé chodí</strong>
