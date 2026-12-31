@@ -165,6 +165,20 @@ describe('traffic', () => {
     expect(all('SELECT day FROM traffic_daily ORDER BY day').map((r) => r.day)).toEqual(['2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27', '2026-12-28', '2026-12-29', '2026-12-30']);
     expect(one("SELECT last_error FROM sources WHERE id = 'traffic:izodiamant'").last_error).toBeNull();
   });
+  it('loads visits and bots of a Free zone, which has no referrers', async () => {
+    db.raw.exec("UPDATE sites SET active = 0 WHERE id <> 'izodiamant'");
+    let asked = 0;
+    const answers = [
+      { data: null, errors: [{ message: "zone 'x' does not have access to the field 'clientrefererhost' from the path" }] },
+      { data: { viewer: { zones: [{ total: [{ count: 10, sum: { visits: 4 } }], agents: [{ count: 3, dimensions: { userAgent: 'GPTBot/1' } }] }] } }, errors: null },
+    ];
+    mockFetch(() => Response.json(answers[asked++]));
+    expect(await runTraffic(env, T0)).toBe(1);
+    expect(asked).toBe(2);
+    expect(trafficQuery('a'.repeat(32), ['a.cz'], '2026-12-30', false)).not.toContain('clientRefererHost');
+    expect(one('SELECT visits FROM traffic_daily').visits).toBe(4);
+    expect(one('SELECT bot, requests FROM bots_daily')).toEqual({ bot: 'GPTBot', requests: 3 });
+  });
 });
 
 describe('WordPress audit', () => {

@@ -14,7 +14,7 @@ interface Group {
 }
 
 /** The values go into the query text, so only plain ones are let through. */
-export function trafficQuery(zone: string, hosts: string[], day: string): string {
+export function trafficQuery(zone: string, hosts: string[], day: string, withReferrers = true): string {
   if (!/^[a-f0-9]{32}$/.test(zone)) throw new Error('Neplatné ID zóny');
   if (!hosts.length || hosts.some((h) => !/^[a-z0-9.-]+$/i.test(h))) throw new Error('Neplatný název hostitele');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw new Error('Neplatný den');
@@ -22,7 +22,7 @@ export function trafficQuery(zone: string, hosts: string[], day: string): string
   return `{ viewer { zones(filter: {zoneTag: "${zone}"}) {
     total: httpRequestsAdaptiveGroups(limit: 1, ${filter}) { count sum { visits } }
     agents: httpRequestsAdaptiveGroups(limit: ${PAGE}, ${filter}, orderBy: [count_DESC]) { count dimensions { userAgent } }
-    referrers: httpRequestsAdaptiveGroups(limit: ${PAGE}, ${filter}, orderBy: [sum_visits_DESC]) { count sum { visits } dimensions { clientRefererHost } }
+    ${withReferrers ? `referrers: httpRequestsAdaptiveGroups(limit: ${PAGE}, ${filter}, orderBy: [sum_visits_DESC]) { count sum { visits } dimensions { clientRefererHost } }` : ''}
   } } }`;
 }
 
@@ -47,6 +47,20 @@ export function summarize(agents: Group[], referrers: Group[], ownHosts: string[
   return { bots: [...bots.values()], refs: [...refs.values()].sort((a, b) => b.visits - a.visits).slice(0, 50) };
 }
 
+type Zone = { total: Group[]; agents: Group[]; referrers?: Group[] };
+
+async function loadZone(token: string, query: string): Promise<{ zone?: Zone; error?: string }> {
+  const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ query }),
+    signal: AbortSignal.timeout(20_000),
+  });
+  const body = (await res.json()) as { data?: { viewer?: { zones?: Zone[] } }; errors?: { message: string }[] | null };
+  if (!res.ok || body.errors?.length) return { error: body.errors?.[0]?.message ?? `Cloudflare API HTTP ${res.status}` };
+  return { zone: body.data?.viewer?.zones?.[0] };
+}
+
 /**
  * Loads the oldest missing finished day (UTC) of up to `limit` sites. Called often, so a failed or missed day is made up.
  * The order is random, so sites that keep failing do not hold back the others.
@@ -66,17 +80,12 @@ export async function runTraffic(env: Env, now: number, limit = 5): Promise<numb
     try {
       if (!env.CF_ANALYTICS_TOKEN) throw new Error('Chybí CF_ANALYTICS_TOKEN');
       const hosts = JSON.parse(s.hosts) as string[];
-      const res = await fetch('https://api.cloudflare.com/client/v4/graphql', {
-        method: 'POST',
-        headers: { authorization: `Bearer ${env.CF_ANALYTICS_TOKEN}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ query: trafficQuery(s.cf_zone, hosts, s.day) }),
-        signal: AbortSignal.timeout(20_000),
-      });
-      const body = (await res.json()) as { data?: { viewer?: { zones?: { total: Group[]; agents: Group[]; referrers: Group[] }[] } }; errors?: { message: string }[] | null };
-      if (!res.ok || body.errors?.length) throw new Error(body.errors?.[0]?.message ?? `Cloudflare API HTTP ${res.status}`);
-      const zone = body.data?.viewer?.zones?.[0];
+      let { zone, error } = await loadZone(env.CF_ANALYTICS_TOKEN, trafficQuery(s.cf_zone, hosts, s.day));
+      // Zones on the Free plan refuse the whole query because of the referrer field.
+      if (error && /clientrefererhost/i.test(error)) ({ zone, error } = await loadZone(env.CF_ANALYTICS_TOKEN, trafficQuery(s.cf_zone, hosts, s.day, false)));
+      if (error) throw new Error(error);
       if (!zone) throw new Error('Token nevidí zónu webu');
-      const { bots, refs } = summarize(zone.agents, zone.referrers, hosts);
+      const { bots, refs } = summarize(zone.agents, zone.referrers ?? [], hosts);
       await env.DB.batch([
         env.DB.prepare('INSERT OR REPLACE INTO traffic_daily (site_id, day, requests, visits) VALUES (?, ?, ?, ?)').bind(s.id, s.day, zone.total[0]?.count ?? 0, zone.total[0]?.sum?.visits ?? 0),
         env.DB.prepare(
