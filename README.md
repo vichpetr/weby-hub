@@ -1,3 +1,75 @@
 # weby-hub
 
-Přehled a hlídání webů ve správě.
+Přehled a hlídání webů ve správě. Jeden Cloudflare Worker (Hono, D1) na `weby.petrvich.work`.
+
+## Co dělá
+
+| Co | Jak často | Kde |
+|---|---|---|
+| Dostupnost: HTTP kontrola, druhý pokus po 8 s, volitelně text na stránce | 15 min | `src/uptime.ts` |
+| Ticho: zdroj přestal posílat data | 15 min | `src/sources.ts` |
+| Návštěvnost, zdroje návštěv a AI roboti z Cloudflare GraphQL (posledních 7 dní se doplní samo) | denně | `src/traffic.ts`, `src/bots.ts` |
+| Audit WordPressu přes čtecí REST routy pluginu [wp-audit-reader](https://github.com/vichpetr/wp-audit-reader) | denně, po částech | `src/wp.ts` |
+| Hlášení vlastních aplikací a úloh, `POST /api/report` | podle aplikace | `src/sources.ts` |
+| E-mail při problému, po vyřešení a denní souhrn od 7:00 | 5 min | `src/notify.ts` |
+
+Do sledovaných webů hub nic nezapisuje a nepřidává žádný skript.
+
+## Limity
+
+- Hub běží na Cloudflare, stejně jako většina sledovaných webů. Velký výpadek Cloudflare proto nenahlásí. `/healthz` vrací 503, když cron 20 minut neběžel nebo se ještě nerozběhl; má ho hlídat něco mimo Cloudflare.
+- Roboti se poznávají podle user agentu, který jde podvrhnout. Návštěvy měří Cloudflare včetně robotů.
+- Návštěva z AI asistentů bez hlavičky Referer se počítá jako „Přímo nebo neznámo“.
+
+## Nasazení
+
+Merge do `main` spustí migrace a nasazení (`.github/workflows/deploy.yml`). Databáze D1 a Cloudflare Access už existují.
+
+V GitHubu v prostředí `production` musí být secrets:
+
+| Secret | Obsah |
+|---|---|
+| `CLOUDFLARE_API_TOKEN` | nasazovací token hlavního účtu: Workers Scripts Edit, D1 Edit, Workers Routes Edit a DNS Edit pro `petrvich.work` |
+| `CF_ANALYTICS_TOKEN` | jen **Zone → Analytics → Read** pro zóny ve třech účtech se sledovanými weby (hlavní, bru-tech, Plan and Pan) |
+| `TOKEN_ENC_KEY` | `openssl rand -hex 32`, ulož i do 1Password; bez něj se uložená hesla WordPressu nedají přečíst |
+
+Doména `petrvich.work` musí mít zapnuté Cloudflare Email Sending (plánovač příspěvků ji už používá).
+
+## Zabezpečení
+
+- Celou aplikaci chrání Cloudflare Access, pravidlo pouští jen správce. Aplikace podpis přihlášení, příjemce i e-mail ověřuje znovu a bez nastavení nepustí nikoho.
+- Veřejné jsou jen `/healthz` (běží / neběží a čas posledního běhu) a `/api/report` (vyžaduje token, v databázi je jen jeho otisk).
+- Formuláře přijímají jen požadavky z vlastní domény, stránky mají přísnou CSP bez skriptů.
+- Hesla aplikací z WordPressu jsou šifrovaná (AES-GCM) a neposílají se na přesměrované adresy.
+- Hub do sledovaných webů nic nezapisuje.
+
+## Připojení WordPressu
+
+1. Plugin wp-audit-reader ve verzi s REST routami a MCP Adapter.
+2. Nástroje → Audit Reader: **Enable access** a **Also offer the tools as read-only REST routes**.
+3. Uživatel s rolí `audit_reader` a heslo aplikace.
+4. V hubu: detail webu → Připojit plugin. Přihlašovací údaje se ověří a heslo se uloží zašifrované.
+
+## Hlášení z vlastní aplikace
+
+Nastavení → Přidat vlastní aplikaci vytvoří token.
+
+```bash
+curl -X POST https://weby.petrvich.work/api/report \
+  -H "Authorization: Bearer whb_…" \
+  -d '{"status":"ok","message":"záloha hotová"}'
+```
+
+`status` je `ok`, `warn` nebo `fail` (otevře problém). Bez těla platí `ok`.
+
+## Vývoj
+
+```bash
+npm ci
+printf 'TOKEN_ENC_KEY=%s\nCF_ANALYTICS_TOKEN=x\n' "$(openssl rand -hex 32)" > .dev.vars
+npx wrangler d1 migrations apply weby-hub --local
+npm run dev        # http://localhost:8787, přihlášení se přeskočí
+npm test && npm run typecheck
+```
+
+Cron ručně: `curl "localhost:8787/cdn-cgi/handler/scheduled?cron=*/5+*+*+*+*"`. Práci vybírá minuta spuštění, viz `src/index.ts`.
