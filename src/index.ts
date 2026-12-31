@@ -1,4 +1,5 @@
 import type { Env } from './env';
+import { runGoogle } from './google';
 import { safeMail } from './notify';
 import { runSilence } from './sources';
 import { runTraffic } from './traffic';
@@ -26,6 +27,7 @@ export async function tick(env: Env, now: number): Promise<void> {
     await guarded('wp', () => runWp(env, now));
   } else {
     await guarded('traffic', () => runTraffic(env, now));
+    await guarded('google', () => runGoogle(env, now));
     await guarded('silence', () => runSilence(env, now));
     if (minute === 10) await guarded('cleanup', () => env.DB.prepare('DELETE FROM checks WHERE at < ?').bind(iso(now - KEEP_CHECKS_MS)).run());
   }

@@ -12,6 +12,8 @@ export interface Env {
   ACCESS_AUD: string;
   /** Cloudflare API token with Zone Analytics: Read only, for every account with a watched zone. */
   CF_ANALYTICS_TOKEN?: string;
+  /** Key of a Google service account that may read Search Console and Analytics. Without it that part stays empty. */
+  GOOGLE_SA_KEY?: string;
   /** Encrypts Application Passwords stored in D1. */
   TOKEN_ENC_KEY: string;
   /** Local development only: signs in without Access, and only on localhost. */

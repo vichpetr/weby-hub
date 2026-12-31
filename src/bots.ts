@@ -53,13 +53,15 @@ export function browserVersion(userAgent: string): number | null {
   return hit ? Number(hit[1]) : null;
 }
 
-export type Channel = 'ai' | 'search' | 'social' | 'link' | 'direct';
+export type Channel = 'ai' | 'search' | 'social' | 'link' | 'ads' | 'email' | 'direct';
 
 export const CHANNEL_LABEL: Record<Channel, string> = {
   ai: 'AI asistenti',
   search: 'Vyhledávače',
   social: 'Sociální sítě',
   link: 'Odkazy',
+  ads: 'Reklama',
+  email: 'E-mail',
   direct: 'Přímo nebo neznámo',
 };
 

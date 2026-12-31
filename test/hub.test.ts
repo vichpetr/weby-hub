@@ -1,8 +1,9 @@
-import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from 'jose';
+import { SignJWT, createLocalJWKSet, exportJWK, exportPKCS8, generateKeyPair, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authenticate } from '../src/access';
 import { classifyBot, classifyReferrer, isDeclaredBot } from '../src/bots';
 import type { Env } from '../src/env';
+import { pickProperty, runGoogle, sourceChannel } from '../src/google';
 import { tick } from '../src/index';
 import { LIVE_JS, revision } from '../src/live';
 import { mailIncidents, mailSummary } from '../src/notify';
@@ -205,6 +206,103 @@ describe('traffic', () => {
     expect(trafficQuery('a'.repeat(32), ['a.cz'], '2026-12-30', ['clientRefererHost'])).not.toContain('clientRefererHost');
     expect(one('SELECT visits FROM traffic_daily').visits).toBe(4);
     expect(one('SELECT bot, requests FROM bots_daily')).toEqual({ bot: 'GPTBot', requests: 3 });
+  });
+});
+
+describe('google', () => {
+  const only = (id: string) => db.raw.exec(`UPDATE sites SET active = 0 WHERE id <> '${id}'`);
+  const page = async (id: string) => (await web.request(`http://localhost/web/${id}`, {}, env)).text();
+  let publicKey: CryptoKey;
+  const google = (over: (url: string, body: any) => Response | undefined = () => undefined) =>
+    mockFetch(async (url, init) => {
+      if (url === 'https://oauth2.googleapis.com/token') {
+        const { payload } = await jwtVerify(init.body.get('assertion'), publicKey, { issuer: 'hub@x.iam.gserviceaccount.com', audience: url, currentDate: new Date(T0) });
+        expect(payload.scope).toContain('webmasters.readonly');
+        return Response.json({ access_token: 'tok' });
+      }
+      expect(init.headers.authorization).toBe('Bearer tok');
+      const body = init.body && JSON.parse(init.body);
+      const other = over(url, body);
+      if (other) return other;
+      if (url.endsWith('/sites')) return Response.json({ siteEntry: [{ siteUrl: 'sc-domain:bru-tech.cz' }] });
+      if (url.includes('searchAnalytics')) {
+        expect(url).toContain('/sites/sc-domain%3Abru-tech.cz/');
+        expect(body).toMatchObject({ startDate: '2026-12-02', endDate: '2026-12-29' });
+        return Response.json({ rows: [body.dimensions ? { keys: ['<b>závaží'], clicks: 4, impressions: 90, position: 3.14 } : { clicks: 12, impressions: 345, position: 8 }] });
+      }
+      expect(url).toBe('https://analyticsdata.googleapis.com/v1beta/properties/564331524:runReport');
+      const row = (group: string, source: string, n: string) => ({ dimensionValues: [{ value: group }, { value: source }], metricValues: [{ value: n }] });
+      return Response.json({ rows: [row('Organic Search', 'google', '20'), row('Direct', '(direct)', '7')] });
+    });
+
+  beforeEach(async () => {
+    const pair = await generateKeyPair('RS256', { extractable: true });
+    publicKey = pair.publicKey;
+    env.GOOGLE_SA_KEY = JSON.stringify({ client_email: 'hub@x.iam.gserviceaccount.com', private_key: await exportPKCS8(pair.privateKey) });
+    only('brutech');
+  });
+
+  it('stays quiet without the key', async () => {
+    env.GOOGLE_SA_KEY = undefined;
+    mockFetch(() => { throw new Error('no call expected'); });
+    await runGoogle(env, T0);
+    expect(all('SELECT * FROM google_stats')).toEqual([]);
+    expect(await page('brutech')).toContain('Google zatím není připojený.');
+  });
+  it('shows searches and sources, once a day', async () => {
+    google();
+    await runGoogle(env, T0);
+    const html = await page('brutech');
+    expect(html).toContain('&lt;b&gt;závaží');
+    expect(html).toContain('google (20)');
+    expect(html).toContain('Přímo nebo neznámo');
+    const calls = (fetch as any).mock.calls.length;
+    await runGoogle(env, T0 + 19 * HOUR);
+    expect((fetch as any).mock.calls.length).toBe(calls);
+  });
+  it('keeps the last good numbers and says what failed', async () => {
+    google();
+    await runGoogle(env, T0);
+    db.raw.exec("UPDATE google_stats SET next_at = NULL");
+    google((url) => (url.includes('analyticsdata') ? Response.json({ error: { message: 'no access' } }, { status: 403 }) : undefined));
+    await runGoogle(env, T0);
+    expect(one('SELECT * FROM google_stats')).toMatchObject({ search_error: null, sources_error: 'no access', next_at: iso(T0 + 4 * HOUR) });
+    expect(JSON.parse(one('SELECT sources FROM google_stats').sources)).toHaveLength(2);
+    env.GOOGLE_SA_KEY = 'tajne{';
+    db.raw.exec("UPDATE google_stats SET next_at = NULL");
+    await runGoogle(env, T0);
+    expect(one('SELECT search_error FROM google_stats').search_error).toBe('GOOGLE_SA_KEY není platný JSON');
+  });
+  it('counts small sources in their channel', async () => {
+    const rows = Array.from({ length: 60 }, (_, i) => ({ dimensionValues: [{ value: 'Referral' }, { value: `web${i}.cz` }], metricValues: [{ value: '2' }] }));
+    google((url) => (url.includes('analyticsdata') ? Response.json({ rows }) : undefined));
+    await runGoogle(env, T0);
+    const sources = JSON.parse(one('SELECT sources FROM google_stats').sources);
+    expect(sources).toHaveLength(51);
+    expect(sources.at(-1)).toEqual({ host: '', channel: 'link', n: 20 });
+  });
+  it('names a site the account cannot see', async () => {
+    google((url) => (url.endsWith('/sites') ? Response.json({}) : undefined));
+    await runGoogle(env, T0);
+    expect(one('SELECT search_error FROM google_stats').search_error).toContain('nevidí');
+  });
+  it('drops old numbers when the property changes and refuses a measurement ID', async () => {
+    google();
+    await runGoogle(env, T0);
+    const save = (ga: string) => web.request('http://localhost/web/brutech/nastaveni', { method: 'POST', headers: { origin: 'http://localhost' }, body: new URLSearchParams({ url: one("SELECT url FROM sites WHERE id = 'brutech'").url, active: '1', ga_property: ga }) }, env);
+    expect((await save('G-ABC')).status).toBe(400);
+    expect((await save('564331524')).status).toBe(200);
+    expect(all('SELECT * FROM google_stats')).toHaveLength(1);
+    expect((await save('5')).status).toBe(200);
+    expect(all('SELECT * FROM google_stats')).toHaveLength(0);
+  });
+  it('matches the property of the site only and sorts channels', () => {
+    expect(pickProperty('https://www.a.cz', ['sc-domain:b.cz', 'https://www.a.cz/', 'sc-domain:a.cz'])).toBe('sc-domain:a.cz');
+    expect(pickProperty('https://auta.a.cz', ['sc-domain:a.cz'])).toBe(null);
+    expect(sourceChannel('Referral', 'chatgpt.com')).toBe('ai');
+    expect(sourceChannel('Paid Search', 'google')).toBe('ads');
+    expect(sourceChannel('Organic Social', 'facebook')).toBe('social');
+    expect(sourceChannel('Unassigned', '(not set)')).toBe('direct');
   });
 });
 
