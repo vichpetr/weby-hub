@@ -7,6 +7,7 @@ import {
   type RegistrationResponseJSON,
 } from '@simplewebauthn/server';
 import { findUser, type User } from './auth';
+import { APP_NAME } from './brand';
 import type { Env } from './env';
 import { fromB64url, iso, sha256, toB64url } from './util';
 
@@ -31,7 +32,7 @@ export async function listPasskeys(env: Env, userId: string): Promise<Passkey[]>
 
 export async function startRegistration(env: Env, origin: string, user: User) {
   const options = await generateRegistrationOptions({
-    rpName: 'Weby hub',
+    rpName: APP_NAME,
     rpID: new URL(origin).hostname,
     userName: user.email,
     userDisplayName: user.name || user.email,
