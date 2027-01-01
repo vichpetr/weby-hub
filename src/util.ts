@@ -55,6 +55,18 @@ export function formatLocal(value: string | null, timeZone: string): string {
   return new Intl.DateTimeFormat('cs-CZ', { timeZone, day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
 }
 
+/** With the year, for records that stay for a long time. */
+export function formatDateTime(value: string, timeZone: string): string {
+  return new Intl.DateTimeFormat('cs-CZ', { timeZone, year: 'numeric', day: 'numeric', month: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(value));
+}
+
+/** UTC time at which a local day starts, for zones with whole-hour offsets. */
+export function startOfDay(day: string, timeZone: string): string {
+  const utc = Date.parse(day);
+  const local = localParts(utc, timeZone);
+  return iso(2 * utc - Date.parse(local.day) - local.hour * 3600_000);
+}
+
 export function duration(fromIso: string, toMs: number): string {
   const min = Math.max(0, Math.round((toMs - Date.parse(fromIso)) / 60_000));
   if (min < 60) return `${min} min`;

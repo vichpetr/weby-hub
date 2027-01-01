@@ -87,6 +87,10 @@ Role editor a čtenář se nastavují u každého webu zvlášť. Zvlášť se v
 
 Adresy v `ALLOWED_EMAILS` (`wrangler.jsonc`) jsou vždy aktivní správci, takže se hlavní správce nemůže zamknout. Když přijde o Google účet i passkey, přidá se sem jiná adresa.
 
+## Nálezy auditu
+
+Detail webu s připojeným WordPressem ukazuje nálezy po 25 na stránku: otevřené, opravené, ignorované nebo všechny, s filtrem podle závažnosti, typu (nástroj auditu) a dne nálezu. Opravený je nález, který další úplný audit už nenašel; u něj je vidět, kdy to audit zjistil. Když se vrátí, je znovu otevřený s novým dnem nálezu. Kód je v `src/findings.tsx`.
+
 ## Připojení WordPressu
 
 Přes OAuth (doporučeno, plugin novější než 0.2.0):

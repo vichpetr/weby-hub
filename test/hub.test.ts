@@ -404,6 +404,41 @@ describe('WordPress audit', () => {
     await fullRun(T0 + 50 * HOUR);
     expect(one("SELECT resolved_at FROM findings WHERE key = 'core/modified-x'").resolved_at).toBeNull();
   });
+  it('lists findings with the day they were fixed, filters and pages', async () => {
+    await connect();
+    const add = db.raw.prepare(`INSERT INTO findings (site_id, key, locator, tool, severity, title, evidence, first_seen, last_seen, run_id, resolved_at, ignored) VALUES ('ms-svetylko', ?, '', ?, ?, ?, 'e', ?, ?, 'r', ?, ?)`);
+    const put = (key: string, tool: string, severity: string, seen: string, fixed: string | null = null, ignored = 0) => add.run(key, tool, severity, `N-${key}.`, seen, seen, fixed, ignored);
+    for (let i = 10; i < 40; i++) put(`w${i}`, 'suspicious-files', 'warn', '2026-12-31T19:00:00.000Z');
+    put('late', 'cron', 'info', '2026-12-31T23:30:00.000Z');
+    put('fixed', 'configuration', 'critical', '2026-12-30T10:00:00.000Z', '2027-01-01T08:05:00.000Z');
+    put('ign', 'cron', 'info', '2026-12-31T10:00:00.000Z', null, 1);
+    const get = async (q = '') => (await web.request(`http://localhost/web/ms-svetylko${q}`, {}, env)).text();
+    const names = async (q: string) => [...(await get(q)).matchAll(/N-(\w+)\./g)].map((m) => m[1]);
+
+    const first = await get();
+    expect(first).toContain('Otevřené (31)');
+    expect(first).toContain('Opravené (1)');
+    expect(first).toContain('Ignorované (1)');
+    expect(first).toContain('Strana 1 z 2');
+    expect(await names('')).toHaveLength(25);
+    expect(await names('?strana=2')).toHaveLength(6);
+    expect(await names('?strana=99')).toHaveLength(6);
+    expect(await names('?stav=opravene')).toEqual(['fixed']);
+    expect(await get('?stav=opravene')).toMatch(/Opraveno 1\. 1\. 2027 0?9:05/);
+    expect(await names('?stav=ignorovane')).toEqual(['ign']);
+    expect(await names('?stav=vse&typ=cron')).toEqual(['late', 'ign']);
+    expect(await names('?stav=vse&zavaznost=critical')).toEqual(['fixed']);
+    // Half past midnight in Prague already belongs to the new year.
+    expect(await names('?od=2027-01-01')).toEqual(['late']);
+    expect(await names('?stav=vse&do=2026-12-30')).toEqual(['fixed']);
+    expect(await names('?stav=x&typ=%27&od=2026-02-31&strana=-1')).toHaveLength(25);
+
+    const form = new FormData();
+    for (const [k, v] of Object.entries({ key: 'late', locator: '', ignored: '1', filtr: 'typ=cron&x=//evil' })) form.set(k, v);
+    const r = await web.request('http://localhost/web/ms-svetylko/nalez', { method: 'POST', body: form, headers: { origin: 'http://localhost' } }, env);
+    expect(r.headers.get('location')).toBe('/web/ms-svetylko?typ=cron#nalezy');
+    expect(await names('?stav=ignorovane')).toHaveLength(2);
+  });
   it('skips a tool that keeps failing, finishes the rest, and gives up for a day when nothing works', async () => {
     tools['content-scan'] = () => new Response('gateway', { status: 504 });
     await connect();

@@ -5,12 +5,13 @@ import { authenticate, canEditSite, canSee } from './auth';
 import { CHANNEL_LABEL, PURPOSE_LABEL, type Channel, type Purpose } from './bots';
 import { allSites, listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem, type TrafficDay } from './data';
 import type { Incident } from './incidents';
+import { Findings, findingsUrl, parseFilter, siteFindings } from './findings';
 import { siteGoogle, type GoogleStats, type SourceRow } from './google';
 import { LIVE_JS, revision } from './live';
 import { createReportSource, receiveReport } from './sources';
 import { field, notFound, ownOrigin, page, type App, type C } from './ui';
 import { duration, errorText, formatLocal, iso } from './util';
-import { deleteConnection, describe, saveConnection, saveOauthConnection, updateWpIncident } from './wp';
+import { deleteConnection, saveConnection, saveOauthConnection, updateWpIncident } from './wp';
 import { finishWpOauth, startWpOauth, type WpFlow } from './wp-client';
 
 const STALE_TICK_MS = 20 * 60_000;
@@ -349,6 +350,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
   const { admin } = c.get('who');
   const canEdit = canEditSite(c.get('who'), id);
   const [incidents, traffic, wp, google] = await Promise.all([listIncidents(c.env, id, 10), siteTraffic(c.env, id, now), siteWp(c.env, id), siteGoogle(c.env, id)]);
+  const findings = wp.conn && (await siteFindings(c.env, id, parseFilter(new URL(c.req.url).searchParams)));
   const [cls, label] = siteState(s);
   const connected = !!c.env.GOOGLE_SA_KEY;
   const skipped = wp.conn ? (JSON.parse(wp.conn.last_skipped) as string[]) : [];
@@ -447,38 +449,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
               </a>
             </div>
           )}
-          {wp.findings.length > 0 && (
-            <div class="card scroll">
-              <table>
-                <tr>
-                  <th>Nález</th>
-                  <th>Závažnost</th>
-                  <th />
-                </tr>
-                {wp.findings.map((f) => (
-                  <tr>
-                    <td>
-                      {f.title}
-                      <span class="k">
-                        {describe(f)} · od {formatLocal(f.first_seen, tz)}
-                      </span>
-                    </td>
-                    <td>{f.ignored ? <span class="mute">Ignorováno</span> : <span class={`st ${f.severity === 'critical' ? 'bad' : f.severity === 'warn' ? 'warn' : 'mute'}`}>{f.severity === 'critical' ? 'Kritické' : f.severity === 'warn' ? 'Varování' : 'Info'}</span>}</td>
-                    <td class="n">
-                      {canEdit && (
-                        <form method="post" action={`/web/${id}/nalez`}>
-                          <input type="hidden" name="key" value={f.key} />
-                          <input type="hidden" name="locator" value={f.locator} />
-                          <input type="hidden" name="ignored" value={f.ignored ? '0' : '1'} />
-                          <button class="sm">{f.ignored ? 'Vrátit' : 'Ignorovat'}</button>
-                        </form>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </table>
-            </div>
-          )}
+          {findings && <Findings siteId={id} data={findings} canEdit={canEdit} tz={tz} />}
           {wp.items.length > 0 && <Items items={wp.items} />}
           {canEdit && (
             <div class="card">
@@ -663,7 +634,7 @@ web.post('/web/:id/nalez', async (c) => {
   const ignored = field(form, 'ignored') === '1' ? 1 : 0;
   await c.env.DB.prepare('UPDATE findings SET ignored = ? WHERE site_id = ? AND key = ? AND locator = ?').bind(ignored, id, field(form, 'key'), field(form, 'locator', 2000)).run();
   await updateWpIncident(c.env, id, Date.now());
-  return c.redirect(`/web/${id}`, 303);
+  return c.redirect(findingsUrl(id, parseFilter(new URLSearchParams(field(form, 'filtr')))), 303);
 });
 
 web.get('/wordpress', async (c) => {
