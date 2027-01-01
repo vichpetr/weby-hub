@@ -100,7 +100,7 @@ export interface WpView {
 }
 
 export async function siteWp(env: Env, siteId: string) {
-  const [conn, items, findings] = await Promise.all([
+  const [conn, items] = await Promise.all([
     env.DB.prepare(
       `SELECT site_id, base_url, login, auth, oauth_until, run_id, tool_index, last_run_at, next_run_at, last_error, last_skipped, wp_version, php_version, plugin_version, core_update FROM wp_connections WHERE site_id = ?`,
     )
@@ -109,14 +109,8 @@ export async function siteWp(env: Env, siteId: string) {
     env.DB.prepare(`SELECT type, slug, name, version, active, update_to, auto_update, vuln FROM wp_items WHERE site_id = ? ORDER BY vuln = 'known' DESC, update_to IS NULL, name`)
       .bind(siteId)
       .all<WpItem>(),
-    env.DB.prepare(
-      `SELECT key, locator, severity, title, evidence, first_seen, ignored FROM findings WHERE site_id = ? AND resolved_at IS NULL
-        ORDER BY ignored, CASE severity WHEN 'critical' THEN 0 WHEN 'warn' THEN 1 ELSE 2 END, first_seen DESC, key LIMIT 300`,
-    )
-      .bind(siteId)
-      .all<{ key: string; locator: string; severity: string; title: string; evidence: string; first_seen: string; ignored: number }>(),
   ]);
-  return { conn, items: items.results, findings: findings.results };
+  return { conn, items: items.results };
 }
 
 export interface WpItem {
