@@ -1,4 +1,4 @@
-# Ponocný (weby-hub)
+# Maják (weby-hub)
 
 Přehled a hlídání webů ve správě. Jeden Cloudflare Worker (Hono, D1) na `weby.petrvich.work`.
 
@@ -20,11 +20,11 @@ Otevřená stránka se sama obnovuje (`src/live.ts`): každých 30 s se zeptá, 
 
 ## Název a vzhled
 
-Aplikace se jmenuje Ponocný. Repo, Worker, databáze i adresa zůstávají `weby-hub` a `weby.petrvich.work`: na adrese závisí přihlášení přes Google, passkey a připojení WordPressu.
+Aplikace se jmenuje Maják. Repo, Worker, databáze i adresa zůstávají `weby-hub` a `weby.petrvich.work`: na adrese závisí přihlášení přes Google, passkey a připojení WordPressu.
 
 - Název a nápis v hlavičce: `src/brand.tsx`. Barvy: začátek `src/ui.tsx`.
 - Logo na světlé a tmavé pozadí: `brand/`. Ikony pro prohlížeč a telefon: `public/`, jsou veřejné i bez přihlášení.
-- Písmo nápisu je Grenze Bold (licence SIL OFL), v aplikaci jen jako křivky.
+- Písmo nápisu je Barlow Condensed Bold (licence SIL OFL), v aplikaci jen jako křivky.
 
 ## Limity
 

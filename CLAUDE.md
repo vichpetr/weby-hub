@@ -1,4 +1,4 @@
-# weby-hub (Ponocný)
+# weby-hub (Maják)
 
 Cloudflare Worker (Hono, D1) that watches the websites Petr manages. Features, setup and limits are in `README.md`.
 
