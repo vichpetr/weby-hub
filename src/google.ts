@@ -6,20 +6,14 @@ import { errorText, iso } from './util';
 const DAY = 864e5;
 const HOUR = 36e5;
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
-const SEARCH_API = 'https://searchconsole.googleapis.com/webmasters/v3/sites';
 const ANALYTICS_API = 'https://analyticsdata.googleapis.com/v1beta/properties';
-const SCOPES = 'https://www.googleapis.com/auth/webmasters.readonly https://www.googleapis.com/auth/analytics.readonly';
+const SCOPE = 'https://www.googleapis.com/auth/analytics.readonly';
 
-export interface SearchStats {
-  clicks: number;
-  impressions: number;
-  queries: { query: string; clicks: number; impressions: number; position: number }[];
-}
 export type SourceRow = { host: string; channel: Channel; n: number };
+export type GaDay = { day: string; n: number };
 export interface GoogleStats {
-  search: SearchStats | null;
-  search_error: string | null;
   sources: SourceRow[] | null;
+  visits: GaDay[] | null;
   sources_error: string | null;
 }
 
@@ -32,7 +26,7 @@ async function accessToken(key: string, now: number): Promise<string> {
     throw new Error('GOOGLE_SA_KEY není platný JSON');
   }
   if (!account.client_email || !account.private_key) throw new Error('GOOGLE_SA_KEY není klíč servisního účtu');
-  const assertion = await new SignJWT({ scope: SCOPES })
+  const assertion = await new SignJWT({ scope: SCOPE })
     .setProtectedHeader({ alg: 'RS256', typ: 'JWT' })
     .setIssuer(account.client_email)
     .setAudience(TOKEN_URL)
@@ -61,29 +55,6 @@ async function call<T>(token: string, url: string, body?: object): Promise<T> {
   return data;
 }
 
-/** A property of the whole parent domain would mix in other sites, so only the site's own domain counts. */
-export function pickProperty(siteUrl: string, properties: string[]): string | null {
-  const host = new URL(siteUrl).hostname;
-  const bare = host.replace(/^www\./, '');
-  return [`sc-domain:${bare}`, `https://${host}/`, `https://${bare}/`, `https://www.${bare}/`].find((p) => properties.includes(p)) ?? null;
-}
-
-async function loadSearch(token: string, siteUrl: string, now: number): Promise<SearchStats> {
-  const { siteEntry = [] } = await call<{ siteEntry?: { siteUrl: string }[] }>(token, SEARCH_API);
-  const property = pickProperty(siteUrl, siteEntry.map((s) => s.siteUrl));
-  if (!property) throw new Error('Servisní účet tento web v Search Console nevidí');
-  // Google finishes the numbers of a day about two days later.
-  const range = { startDate: iso(now - 29 * DAY).slice(0, 10), endDate: iso(now - 2 * DAY).slice(0, 10) };
-  type Rows = { rows?: { keys?: string[]; clicks: number; impressions: number; position: number }[] };
-  const url = `${SEARCH_API}/${encodeURIComponent(property)}/searchAnalytics/query`;
-  const [total, queries] = await Promise.all([call<Rows>(token, url, range), call<Rows>(token, url, { ...range, dimensions: ['query'], rowLimit: 10 })]);
-  return {
-    clicks: total.rows?.[0]?.clicks ?? 0,
-    impressions: total.rows?.[0]?.impressions ?? 0,
-    queries: (queries.rows ?? []).map((r) => ({ query: r.keys?.[0] ?? '', clicks: r.clicks, impressions: r.impressions, position: Math.round(r.position * 10) / 10 })),
-  };
-}
-
 export function sourceChannel(group: string, source: string): Channel {
   const known = classifyReferrer(source);
   if (known === 'ai') return 'ai';
@@ -94,8 +65,10 @@ export function sourceChannel(group: string, source: string): Channel {
   return /referral/i.test(group) ? known : 'direct';
 }
 
+type Report = { rows?: { dimensionValues: { value: string }[]; metricValues: { value: string }[] }[] };
+
 async function loadSources(token: string, property: string): Promise<SourceRow[]> {
-  const { rows = [] } = await call<{ rows?: { dimensionValues: { value: string }[]; metricValues: { value: string }[] }[] }>(token, `${ANALYTICS_API}/${property}:runReport`, {
+  const { rows = [] } = await call<Report>(token, `${ANALYTICS_API}/${property}:runReport`, {
     dateRanges: [{ startDate: '28daysAgo', endDate: 'yesterday' }],
     dimensions: [{ name: 'sessionDefaultChannelGroup' }, { name: 'sessionSource' }],
     metrics: [{ name: 'sessions' }],
@@ -113,41 +86,55 @@ async function loadSources(token: string, property: string): Promise<SourceRow[]
   return [...all, ...[...rest].map(([channel, n]) => ({ host: '', channel, n }))];
 }
 
+/** Google leaves out days without a visit, so they are filled in from the first measured day. */
+async function loadVisits(token: string, property: string, now: number): Promise<GaDay[]> {
+  const { rows = [] } = await call<Report>(token, `${ANALYTICS_API}/${property}:runReport`, {
+    dateRanges: [{ startDate: '28daysAgo', endDate: 'yesterday' }],
+    dimensions: [{ name: 'date' }],
+    metrics: [{ name: 'sessions' }],
+    orderBys: [{ dimension: { dimensionName: 'date' } }],
+  });
+  const known = new Map(rows.map(({ dimensionValues: [date], metricValues: [n] }) => [date.value.replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3'), Number(n.value)]));
+  const first = [...known.keys()][0];
+  const days: GaDay[] = [];
+  for (let ago = 28; first && ago > 0; ago--) {
+    const day = iso(now - ago * DAY).slice(0, 10);
+    if (day >= first) days.push({ day, n: known.get(day) ?? 0 });
+  }
+  return days;
+}
+
 /** Refreshes the site that has waited longest, one per run, each about once a day. */
 export async function runGoogle(env: Env, now: number): Promise<void> {
   if (!env.GOOGLE_SA_KEY) return;
   const site = await env.DB.prepare(
-    `SELECT s.id, s.url, s.ga_property FROM sites s LEFT JOIN google_stats g ON g.site_id = s.id
-      WHERE s.active = 1 AND (g.next_at IS NULL OR g.next_at <= ?) ORDER BY g.next_at LIMIT 1`,
+    `SELECT s.id, s.ga_property FROM sites s LEFT JOIN google_stats g ON g.site_id = s.id
+      WHERE s.active = 1 AND s.ga_property IS NOT NULL AND (g.next_at IS NULL OR g.next_at <= ?) ORDER BY g.next_at LIMIT 1`,
   )
     .bind(iso(now))
-    .first<{ id: string; url: string; ga_property: string | null }>();
+    .first<{ id: string; ga_property: string }>();
   if (!site) return;
-  let search: PromiseSettledResult<SearchStats>;
-  let sources: PromiseSettledResult<SourceRow[] | null>;
+  let data: [SourceRow[], GaDay[]] | null = null;
+  let error: string | null = null;
   try {
     const token = await accessToken(env.GOOGLE_SA_KEY, now);
-    [search, sources] = await Promise.allSettled([loadSearch(token, site.url, now), site.ga_property ? loadSources(token, site.ga_property) : null]);
+    data = await Promise.all([loadSources(token, site.ga_property), loadVisits(token, site.ga_property, now)]);
   } catch (reason) {
-    search = sources = { status: 'rejected', reason };
+    error = errorText(reason);
+    console.error('google failed', site.id, error);
   }
-  const value = (r: PromiseSettledResult<unknown>) => (r.status === 'fulfilled' && r.value ? JSON.stringify(r.value) : null);
-  const error = (r: PromiseSettledResult<unknown>) => (r.status === 'rejected' ? errorText(r.reason) : null);
-  const failed = error(search) ?? error(sources);
-  if (failed) console.error('google failed', site.id, failed);
   // After an error the last good numbers stay.
   await env.DB.prepare(
-    `INSERT INTO google_stats (site_id, search, search_error, sources, sources_error, loaded_at, next_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-     ON CONFLICT (site_id) DO UPDATE SET search = COALESCE(?2, search), search_error = ?3,
-       sources = CASE WHEN ?5 IS NULL THEN ?4 ELSE sources END, sources_error = ?5, loaded_at = ?6, next_at = ?7`,
+    `INSERT INTO google_stats (site_id, sources, visits, sources_error, loaded_at, next_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+     ON CONFLICT (site_id) DO UPDATE SET sources = COALESCE(?2, sources), visits = COALESCE(?3, visits), sources_error = ?4, loaded_at = ?5, next_at = ?6`,
   )
-    .bind(site.id, value(search), error(search), value(sources), site.ga_property ? error(sources) : null, iso(now), iso(now + (failed ? 4 : 20) * HOUR))
+    .bind(site.id, data && JSON.stringify(data[0]), data && JSON.stringify(data[1]), error, iso(now), iso(now + (error ? 4 : 20) * HOUR))
     .run();
 }
 
 export async function siteGoogle(env: Env, siteId: string): Promise<GoogleStats | null> {
-  const row = await env.DB.prepare('SELECT search, search_error, sources, sources_error FROM google_stats WHERE site_id = ?')
+  const row = await env.DB.prepare('SELECT sources, visits, sources_error FROM google_stats WHERE site_id = ?')
     .bind(siteId)
-    .first<{ search: string | null; search_error: string | null; sources: string | null; sources_error: string | null }>();
-  return row && { ...row, search: row.search ? JSON.parse(row.search) : null, sources: row.sources ? JSON.parse(row.sources) : null };
+    .first<{ sources: string | null; visits: string | null; sources_error: string | null }>();
+  return row && { ...row, sources: row.sources ? JSON.parse(row.sources) : null, visits: row.visits ? JSON.parse(row.visits) : null };
 }
