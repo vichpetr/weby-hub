@@ -6,7 +6,7 @@ import { CHANNEL_LABEL, PURPOSE_LABEL, type Channel, type Purpose } from './bots
 import { allSites, listIncidents, listSites, listSources, listUpdates, siteTraffic, siteWp, type SiteView, type WpItem, type TrafficDay } from './data';
 import type { Incident } from './incidents';
 import { Findings, findingsUrl, parseFilter, siteFindings } from './findings';
-import { siteGoogle, type GoogleStats, type SourceRow } from './google';
+import { siteGoogle, type GaDay, type SourceRow } from './google';
 import { LIVE_JS, revision } from './live';
 import { createReportSource, receiveReport } from './sources';
 import { field, notFound, ownOrigin, page, type App, type C } from './ui';
@@ -41,7 +41,15 @@ function siteState(s: SiteView): [cls: string, label: string] {
 }
 
 const Trend: FC<{ s: SiteView }> = ({ s }) => {
-  if (s.visits7 === null) return <>–</>;
+  if (s.visits7 === null)
+    return s.ga7 === null ? (
+      <>–</>
+    ) : (
+      <>
+        {num(s.ga7)}
+        <span class="k">z Google Analytics</span>
+      </>
+    );
   // Only two full weeks are comparable.
   const [n, prev] = s.humans7 === null ? [s.visits7, s.visitsPrev] : [s.humans7, s.humansPrev];
   const diff = s.days7 === 7 && s.daysPrev === 7 && prev ? Math.round(((n - prev) / prev) * 100) : null;
@@ -306,41 +314,24 @@ const Sources: FC<{ rows: SourceRow[]; analytics: boolean; property: string | nu
   );
 };
 
-const Search: FC<{ stats: GoogleStats['search']; connected: boolean; error: string | null }> = ({ stats, connected, error }) => (
-  <div class="card">
-    <strong>Hledání v Googlu</strong>
-    {stats ? (
-      <>
-        <p class="mute">
-          Za 28 dní {num(stats.clicks)} kliknutí z {num(stats.impressions)} zobrazení.
-        </p>
-        {stats.queries.length > 0 && (
-          <table>
-            <tr>
-              <th>Hledaný výraz</th>
-              <th class="n">Kliknutí</th>
-              <th class="n">Pozice</th>
-            </tr>
-            {stats.queries.map((q) => (
-              <tr>
-                <td>
-                  {q.query}
-                  <span class="k">zobrazení {num(q.impressions)}</span>
-                </td>
-                <td class="n">{num(q.clicks)}</td>
-                <td class="n">{num(q.position)}</td>
-              </tr>
-            ))}
-          </table>
-        )}
-        <span class="mute">Search Console, poslední dva dny chybí. Vzácné výrazy Google neukazuje.</span>
-      </>
-    ) : (
-      !error && <p class="mute">{connected ? 'Čeká na data ze Search Console.' : 'Google zatím není připojený.'}</p>
-    )}
-    {error && <p class="mute">Search Console: {error}</p>}
-  </div>
-);
+/** Sites outside Cloudflare have no other visits than these. */
+const GaVisits: FC<{ days: GaDay[] }> = ({ days }) => {
+  const max = Math.max(1, ...days.map((d) => d.n));
+  const total = days.reduce((a, d) => a + d.n, 0);
+  return (
+    <div class="card">
+      <div class="bars" role="img" aria-label={`Návštěvy po dnech, celkem ${num(total)}, nejvíc za den ${num(max)}`}>
+        {days.map((d) => (
+          <i style={`height:${Math.round((d.n / max) * 100)}%`} title={`${d.day}: ${num(d.n)} návštěv`}>
+            {d.n > 0 && <b style="height:100%" />}
+          </i>
+        ))}
+      </div>
+      <p class="mute">Celkem {num(total)} návštěv, nejvíc {num(Math.max(0, ...days.map((d) => d.n)))} za den.</p>
+      <span class="mute">Z Google Analytics. Jen lidé, kteří povolili měření, skutečná návštěvnost je vyšší.</span>
+    </div>
+  );
+};
 
 async function sitePage(c: C, id: string, message?: { text: string; error: boolean }) {
   const now = Date.now();
@@ -417,11 +408,22 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
         </>
       )}
 
+      {traffic.days.length === 0 && !!google?.visits?.length && (
+        <>
+          <h2>Návštěvnost za 28 dní</h2>
+          <GaVisits days={google.visits} />
+        </>
+      )}
+
       <h2>Odkud lidé chodí</h2>
-      <div class="two">
-        <Sources rows={google?.sources ?? traffic.refs} analytics={!!google?.sources} property={s.ga_property} connected={connected} error={google?.sources_error ?? null} />
-        <Search stats={google?.search ?? null} connected={connected} error={google?.search_error ?? null} />
-      </div>
+      <Sources rows={google?.sources ?? traffic.refs} analytics={!!google?.sources} property={s.ga_property} connected={connected} error={google?.sources_error ?? null} />
+      <p class="mute">
+        Hledání v Googlu a pozice sleduje{' '}
+        <a href="https://social.petrvich.work" rel="noreferrer">
+          Plánovač příspěvků
+        </a>
+        .
+      </p>
 
       {(s.platform === 'wordpress' || wp.conn) && (
         <>

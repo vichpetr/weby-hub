@@ -25,6 +25,8 @@ export interface SiteView {
   /** Set only when every loaded day could be split. */
   humans7: number | null;
   humansPrev: number | null;
+  /** Visits from Google Analytics, only people who allowed measurement. */
+  ga7: number | null;
   ai7: number | null;
   open: number;
   wp: number;
@@ -45,6 +47,7 @@ export async function listSites(env: Env, now: number, id: string | null = null)
        (SELECT COUNT(*) FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?3 AND t.day < ?2) AS daysPrev,
        (SELECT CASE WHEN COUNT(visits_human) = COUNT(*) THEN SUM(visits_human) END FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?2) AS humans7,
        (SELECT CASE WHEN COUNT(visits_human) = COUNT(*) THEN SUM(visits_human) END FROM traffic_daily t WHERE t.site_id = s.id AND t.day >= ?3 AND t.day < ?2) AS humansPrev,
+       (SELECT SUM(v.value ->> 'n') FROM google_stats g, json_each(g.visits) v WHERE g.site_id = s.id AND v.value ->> 'day' >= ?2) AS ga7,
        (SELECT SUM(requests) FROM bots_daily b WHERE b.site_id = s.id AND b.day >= ?2 AND b.purpose <> 'search') AS ai7,
        (SELECT COUNT(*) FROM incidents i WHERE i.site_id = s.id AND i.closed_at IS NULL) AS open,
        EXISTS (SELECT 1 FROM wp_connections w WHERE w.site_id = s.id) AS wp,

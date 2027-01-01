@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { authenticate } from '../src/auth';
 import { classifyBot, classifyReferrer, isDeclaredBot } from '../src/bots';
 import type { Env } from '../src/env';
-import { pickProperty, runGoogle, sourceChannel } from '../src/google';
+import { listSites } from '../src/data';
+import { runGoogle, sourceChannel } from '../src/google';
 import { tick } from '../src/index';
 import { LIVE_JS, revision } from '../src/live';
 import { mailIncidents, mailSummary } from '../src/notify';
@@ -218,20 +219,15 @@ describe('google', () => {
     mockFetch(async (url, init) => {
       if (url === 'https://oauth2.googleapis.com/token') {
         const { payload } = await jwtVerify(init.body.get('assertion'), publicKey, { issuer: 'hub@x.iam.gserviceaccount.com', audience: url, currentDate: new Date(T0) });
-        expect(payload.scope).toContain('webmasters.readonly');
+        expect(payload.scope).toBe('https://www.googleapis.com/auth/analytics.readonly');
         return Response.json({ access_token: 'tok' });
       }
       expect(init.headers.authorization).toBe('Bearer tok');
       const body = init.body && JSON.parse(init.body);
       const other = over(url, body);
       if (other) return other;
-      if (url.endsWith('/sites')) return Response.json({ siteEntry: [{ siteUrl: 'sc-domain:bru-tech.cz' }] });
-      if (url.includes('searchAnalytics')) {
-        expect(url).toContain('/sites/sc-domain%3Abru-tech.cz/');
-        expect(body).toMatchObject({ startDate: '2026-12-02', endDate: '2026-12-29' });
-        return Response.json({ rows: [body.dimensions ? { keys: ['<b>závaží'], clicks: 4, impressions: 90, position: 3.14 } : { clicks: 12, impressions: 345, position: 8 }] });
-      }
       expect(url).toBe('https://analyticsdata.googleapis.com/v1beta/properties/564331524:runReport');
+      if (body.dimensions[0].name === 'date') return Response.json({ rows: [['20261228', '3'], ['20261230', '5']].map(([date, n]) => ({ dimensionValues: [{ value: date }], metricValues: [{ value: n }] })) });
       const row = (group: string, source: string, n: string) => ({ dimensionValues: [{ value: group }, { value: source }], metricValues: [{ value: n }] });
       return Response.json({ rows: [row('Organic Search', 'google', '20'), row('Direct', '(direct)', '7')] });
     });
@@ -250,11 +246,13 @@ describe('google', () => {
     expect(all('SELECT * FROM google_stats')).toEqual([]);
     expect(await page('brutech')).toContain('Google zatím není připojený.');
   });
-  it('shows searches and sources, once a day', async () => {
+  it('shows visits and sources, once a day', async () => {
     google();
     await runGoogle(env, T0);
     const html = await page('brutech');
-    expect(html).toContain('&lt;b&gt;závaží');
+    expect(html).toContain('Celkem 8 návštěv, nejvíc 5 za den.');
+    expect(JSON.parse(one('SELECT visits FROM google_stats').visits).slice(0, 3)).toEqual([{ day: '2026-12-28', n: 3 }, { day: '2026-12-29', n: 0 }, { day: '2026-12-30', n: 5 }]);
+    expect((await listSites(env, T0, 'brutech'))[0]).toMatchObject({ visits7: null, ga7: 8 });
     expect(html).toContain('google (20)');
     expect(html).toContain('Přímo nebo neznámo');
     const calls = (fetch as any).mock.calls.length;
@@ -267,25 +265,26 @@ describe('google', () => {
     db.raw.exec("UPDATE google_stats SET next_at = NULL");
     google((url) => (url.includes('analyticsdata') ? Response.json({ error: { message: 'no access' } }, { status: 403 }) : undefined));
     await runGoogle(env, T0);
-    expect(one('SELECT * FROM google_stats')).toMatchObject({ search_error: null, sources_error: 'no access', next_at: iso(T0 + 4 * HOUR) });
+    expect(one('SELECT * FROM google_stats')).toMatchObject({ sources_error: 'no access', next_at: iso(T0 + 4 * HOUR) });
     expect(JSON.parse(one('SELECT sources FROM google_stats').sources)).toHaveLength(2);
     env.GOOGLE_SA_KEY = 'tajne{';
     db.raw.exec("UPDATE google_stats SET next_at = NULL");
     await runGoogle(env, T0);
-    expect(one('SELECT search_error FROM google_stats').search_error).toBe('GOOGLE_SA_KEY není platný JSON');
+    expect(one('SELECT sources_error FROM google_stats').sources_error).toBe('GOOGLE_SA_KEY není platný JSON');
   });
   it('counts small sources in their channel', async () => {
     const rows = Array.from({ length: 60 }, (_, i) => ({ dimensionValues: [{ value: 'Referral' }, { value: `web${i}.cz` }], metricValues: [{ value: '2' }] }));
-    google((url) => (url.includes('analyticsdata') ? Response.json({ rows }) : undefined));
+    google((_, body) => (body.dimensions[0].name === 'date' ? undefined : Response.json({ rows })));
     await runGoogle(env, T0);
     const sources = JSON.parse(one('SELECT sources FROM google_stats').sources);
     expect(sources).toHaveLength(51);
     expect(sources.at(-1)).toEqual({ host: '', channel: 'link', n: 20 });
   });
-  it('names a site the account cannot see', async () => {
-    google((url) => (url.endsWith('/sites') ? Response.json({}) : undefined));
+  it('asks only about sites with Google Analytics', async () => {
+    only('auta');
+    mockFetch(() => { throw new Error('no call expected'); });
     await runGoogle(env, T0);
-    expect(one('SELECT search_error FROM google_stats').search_error).toContain('nevidí');
+    expect(all('SELECT * FROM google_stats')).toEqual([]);
   });
   it('drops old numbers when the property changes and refuses a measurement ID', async () => {
     google();
@@ -297,9 +296,7 @@ describe('google', () => {
     expect((await save('5')).status).toBe(200);
     expect(all('SELECT * FROM google_stats')).toHaveLength(0);
   });
-  it('matches the property of the site only and sorts channels', () => {
-    expect(pickProperty('https://www.a.cz', ['sc-domain:b.cz', 'https://www.a.cz/', 'sc-domain:a.cz'])).toBe('sc-domain:a.cz');
-    expect(pickProperty('https://auta.a.cz', ['sc-domain:a.cz'])).toBe(null);
+  it('sorts channels', () => {
     expect(sourceChannel('Referral', 'chatgpt.com')).toBe('ai');
     expect(sourceChannel('Paid Search', 'google')).toBe('ads');
     expect(sourceChannel('Organic Social', 'facebook')).toBe('social');
