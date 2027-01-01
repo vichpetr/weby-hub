@@ -1,3 +1,4 @@
+import { APP_NAME } from './brand';
 import type { Env } from './env';
 import type { Incident } from './incidents';
 import { duration, errorText, formatLocal, iso, localParts } from './util';
@@ -22,7 +23,7 @@ function render(env: Env, blocks: Block[]) {
 }
 
 async function send(env: Env, subject: string, blocks: Block[]): Promise<void> {
-  await env.EMAIL!.send({ from: { email: env.NOTIFY_FROM, name: 'Weby hub' }, to: env.NOTIFY_TO, subject, ...render(env, blocks) });
+  await env.EMAIL!.send({ from: { email: env.NOTIFY_FROM, name: APP_NAME }, to: env.NOTIFY_TO, subject, ...render(env, blocks) });
 }
 
 /** One e-mail with everything that opened or closed since the last one. Unsent changes wait for the next run. */

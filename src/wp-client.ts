@@ -1,3 +1,4 @@
+import { APP_NAME } from './brand';
 import { randomId, sha256Url } from './util';
 
 const REQUEST_TIMEOUT_MS = 60_000;
@@ -152,7 +153,7 @@ export async function startWpOauth(baseUrl: string, redirectUri: string, site: s
     method: 'POST',
     redirect: 'manual',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ client_name: 'Weby hub', redirect_uris: [redirectUri], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] }),
+    body: JSON.stringify({ client_name: APP_NAME, redirect_uris: [redirectUri], token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'] }),
     signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS),
   });
   const client = await readJson(reg);
