@@ -627,6 +627,8 @@ describe('pages and cron', () => {
     const settings = await (await web.request('http://localhost/nastaveni', {}, env)).text();
     expect(settings).toContain('src="/live.js"');
     expect(settings).toContain(`data-rev="${await revision(env)}"`);
+    for (const path of ['/web/auta', '/ucet', '/uzivatele']) expect(await (await web.request(`http://localhost${path}`, {}, env)).text()).toContain('src="/live.js"');
+    expect(await (await web.request('http://localhost/ucet', {}, env)).text()).toContain('action="/odhlasit" data-native=""');
     const r = await web.request('http://localhost/nastaveni/zdroj', { method: 'POST', headers: { origin: 'http://localhost' }, body: new URLSearchParams({ name: 'Záloha', hours: '2' }) }, env);
     const answer = await r.text();
     expect(answer).toContain('whb_');

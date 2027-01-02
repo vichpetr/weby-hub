@@ -10,7 +10,7 @@ type State = keyof typeof STATE;
 
 const SEVERITY: Record<string, [cls: string, label: string]> = { critical: ['bad', 'Kritické'], warn: ['warn', 'Varování'], info: ['mute', 'Info'] };
 
-/** Tools of the WP Audit Reader plugin. */
+/** Tools of the PeekAudit plugin. */
 const TYPE: Record<string, string> = {
   environment: 'Prostředí serveru',
   'plugins-themes': 'Pluginy a šablony',

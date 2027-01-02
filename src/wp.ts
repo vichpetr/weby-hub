@@ -3,7 +3,7 @@ import { closeIncident, openIncident } from './incidents';
 import { decrypt, encrypt, errorText, formatLocal, iso, randomId } from './util';
 import { WpError, callMcp, callTool, normalizeBase, renewTokens, revokeTokens, type Envelope, type Params, type WpTokens } from './wp-client';
 
-/** Read-only tools of the WP Audit Reader plugin, in the order of one audit. */
+/** Read-only tools of the PeekAudit plugin, in the order of one audit. */
 const TOOLS: { name: string; batch?: number }[] = [
   { name: 'self-check' },
   { name: 'environment' },

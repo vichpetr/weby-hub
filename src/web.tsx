@@ -213,8 +213,6 @@ web.use('/web/:id/*', async (c, next) => {
   await next();
 });
 
-web.route('/', account);
-
 web.get('/live.js', (c) => c.body(LIVE_JS, 200, { 'content-type': 'text/javascript; charset=utf-8' }));
 
 web.get('/live', async (c) => c.json({ rev: await revision(c.env) }));
@@ -224,6 +222,8 @@ web.use(async (c, next) => {
   if (c.req.method === 'GET') c.set('rev', await revision(c.env));
   await next();
 });
+
+web.route('/', account);
 
 web.get('/', async (c) => {
   const now = Date.now();
@@ -455,7 +455,7 @@ async function sitePage(c: C, id: string, message?: { text: string; error: boole
           {wp.items.length > 0 && <Items items={wp.items} />}
           {canEdit && (
             <div class="card">
-              <strong>{wp.conn ? 'Změnit připojení' : 'Připojit plugin WP Audit Reader'}</strong>
+              <strong>{wp.conn ? 'Změnit připojení' : 'Připojit plugin PeekAudit'}</strong>
               {wp.conn && <p class="mute">{wp.conn.auth === 'oauth' ? `Teď přes OAuth, souhlas platí do ${formatLocal(wp.conn.oauth_until, tz)}.` : `Teď heslem aplikace uživatele ${wp.conn.login}.`}</p>}
               <p class="mute">
                 V pluginu zapni přístup, přihlášení přes OAuth a mezi další povolené aplikace přidej {new URL(c.env.PUBLIC_URL).host}. Pak tě hub pošle do WordPressu, kde to jako správce potvrdíš. Souhlas platí 90 dní, týden před koncem ti
@@ -650,7 +650,7 @@ web.get('/wordpress', async (c) => {
     '/wordpress',
     <>
       <h1>WordPress weby</h1>
-      <p class="mute">Stav čte plugin WP Audit Reader jednou denně. Aktualizace se odsud zatím nespouštějí.</p>
+      <p class="mute">Stav čte plugin PeekAudit jednou denně. Aktualizace se odsud zatím nespouštějí.</p>
       <div class="card scroll">
         <table>
           <tr>
@@ -700,7 +700,7 @@ web.get('/problemy', async (c) => {
   );
 });
 
-async function settingsPage(c: C, note?: { token?: string; error?: string }) {
+async function settingsPage(c: C, note?: { token?: string; error?: string; added?: { id: string; name: string } }) {
   const now = Date.now();
   const [sources, sites] = await Promise.all([listSources(c.env), listSites(c.env, now)]);
   return page(
@@ -713,6 +713,11 @@ async function settingsPage(c: C, note?: { token?: string; error?: string }) {
       {note?.error && (
         <div class="msg err" role="alert">
           {note.error}
+        </div>
+      )}
+      {note?.added && (
+        <div class="msg" role="status">
+          Web přidán. <a href={`/web/${note.added.id}`}>Otevřít {note.added.name}</a>
         </div>
       )}
       {note?.token && (
@@ -851,7 +856,7 @@ web.post('/nastaveni/web', async (c) => {
       c.env.DB.prepare(`INSERT INTO sources (id, site_id, kind, name, max_age_min, created_at) VALUES ('uptime:' || ?1, ?1, 'uptime', 'Dostupnost', 60, ?2)`).bind(id, t),
       ...(zone ? [c.env.DB.prepare(`INSERT INTO sources (id, site_id, kind, name, max_age_min, created_at) VALUES ('traffic:' || ?1, ?1, 'traffic', 'Návštěvnost z Cloudflare', 2880, ?2)`).bind(id, t)] : []),
     ]);
-    return c.redirect(`/web/${id}`, 303);
+    return await settingsPage(c, { added: { id, name } });
   } catch (e) {
     return settingsPage(c, { error: errorText(e) });
   }

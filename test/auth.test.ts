@@ -160,7 +160,7 @@ describe('roles', () => {
   it('lets an admin manage users, but never lock out the owner', async () => {
     const b = await as('boss');
     const form: [string, string][] = [['email', 'Novy@Example.com'], ['name', '<b>'], ['base', 'none'], ['site:brutech', 'editor'], ['site:freedepot', 'reader'], ['site:auta', ''], ['site:neni', 'editor']];
-    expect((await b.go('/uzivatele', { form })).status).toBe(303);
+    expect(await (await b.go('/uzivatele', { form })).text()).toContain('Uživatel přidán.');
     expect((await b.go('/uzivatele', { form })).status).toBe(400);
     expect((await b.go('/uzivatele', { form: { email: 'a@b.cz', base: 'admin' } })).status).toBe(400);
     const { id } = one("SELECT id FROM users WHERE email = 'novy@example.com'");

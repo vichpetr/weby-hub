@@ -10,13 +10,13 @@ Přehled a hlídání webů ve správě. Jeden Cloudflare Worker (Hono, D1) na `
 | Ticho: zdroj přestal posílat data | 15 min | `src/sources.ts` |
 | Návštěvnost s odhadem lidí a robotů, zdroje návštěv a AI roboti z Cloudflare GraphQL (posledních 7 dní se doplní samo) | denně | `src/traffic.ts`, `src/bots.ts` |
 | Návštěvy po dnech a jejich zdroje z Google Analytics (nepovinné, posledních 28 dní) | denně | `src/google.ts` |
-| Audit WordPressu přes čtecí REST routy pluginu [wp-audit-reader](https://github.com/vichpetr/wp-audit-reader) | denně, po částech, každý web zvlášť vedle ostatních | `src/wp.ts` |
+| Audit WordPressu přes čtecí REST routy pluginu [PeekAudit](https://github.com/vichpetr/PeekAudit) (dřív WP Audit Reader) | denně, po částech, každý web zvlášť vedle ostatních | `src/wp.ts` |
 | Hlášení vlastních aplikací a úloh, `POST /api/report` | podle aplikace | `src/sources.ts` |
 | E-mail při problému, po vyřešení a denní souhrn od 7:00 | 5 min | `src/notify.ts` |
 
 Do sledovaných webů hub nic nezapisuje a nepřidává žádný skript.
 
-Otevřená stránka se sama obnovuje (`src/live.ts`): každých 30 s se zeptá, jestli se něco změnilo, a jen tehdy načte nový obsah. Na pozadí a při vyplňování formuláře čeká.
+Otevřená stránka se sama obnovuje (`src/live.ts`): každých 30 s se zeptá, jestli se něco změnilo, a jen tehdy načte nový obsah. Na pozadí a při vyplňování formuláře čeká. Stejný skript odesílá formuláře na pozadí: obsah se vymění na místě, stránka neposkočí, rozepsané údaje v ostatních formulářích zůstanou a výsledek se ukáže dole. Bez JavaScriptu fungují formuláře běžně. Formulář, který má odeslat sám prohlížeč, označ `data-native`.
 
 ## Název a vzhled
 
@@ -105,7 +105,7 @@ Detail webu s připojeným WordPressem ukazuje nálezy po 25 na stránku: otevř
 
 Přes OAuth (doporučeno, plugin novější než 0.2.0):
 
-1. Nástroje → Audit Reader: zapni přístup, zapni přihlášení přes OAuth a mezi další povolené aplikace přidej `weby.petrvich.work`.
+1. Nástroje → PeekAudit (ve verzi 0.3 Audit Reader): zapni přístup, zapni přihlášení přes OAuth a mezi další povolené aplikace přidej `weby.petrvich.work`.
 2. Uživatel s rolí `audit_reader`. Heslo aplikace nepotřebuje.
 3. V hubu: detail webu → **Připojit přes WordPress** a ve WordPressu jako správce potvrdit.
 
