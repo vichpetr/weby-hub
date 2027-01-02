@@ -23,7 +23,7 @@ export async function revision(env: Env): Promise<string> {
 export const LIVE_JS = `(() => {
   const EVERY = 30000;
   const state = document.getElementById('live');
-  let rev = state.dataset.rev, timer = 0, busy = false, sending = false, changes = 0, hideNote = 0;
+  let rev = state.dataset.rev, timer = 0, busy = false, sending = false, moved = false, changes = 0, hideNote = 0;
 
   const label = (at) => {
     const min = Math.max(0, Math.round((Date.now() - Date.parse(at)) / 60000));
@@ -46,7 +46,8 @@ export const LIVE_JS = `(() => {
   note.id = 'note';
   note.setAttribute('aria-live', 'polite');
   document.body.append(note);
-  const close = () => { clearTimeout(hideNote); note.replaceChildren(); };
+  /** A token is shown only once, so only its own button removes it. */
+  const close = () => { clearTimeout(hideNote); note.querySelectorAll('.msg:not(:has(code))').forEach((m) => m.remove()); };
   /** An error, a token or a link stays until it is closed, the rest goes away by itself. */
   const tell = (content, bad) => {
     close();
@@ -57,7 +58,7 @@ export const LIVE_JS = `(() => {
     button.type = 'button';
     button.className = 'sm';
     button.textContent = 'Zavřít';
-    button.addEventListener('click', close);
+    button.addEventListener('click', () => box.remove());
     text.append(...content);
     box.append(text, button);
     note.append(box);
@@ -99,18 +100,27 @@ export const LIVE_JS = `(() => {
     times();
   };
 
+  /** Back or Forward pressed during a request: the address has already changed, so its content is loaded afterwards. */
+  const finish = () => {
+    sending = false;
+    if (!moved) return;
+    moved = false;
+    view(location.href, false);
+  };
+
   /** Loads another view of the same page, such as the next page of findings. */
   const view = async (url, push, done) => {
     if (sending) return;
     sending = true;
     try {
       const doc = parse(await (await get(url)).text());
+      if (moved) return;
       if (push) history.pushState(null, '', url);
       swap(doc, done);
     } catch {
-      location.assign(url);
+      if (!moved) location.assign(url);
     } finally {
-      sending = false;
+      finish();
     }
   };
 
@@ -138,13 +148,13 @@ export const LIVE_JS = `(() => {
       msg?.remove();
       // A refused form stays filled in, only the reason is shown.
       if (!r.ok) return tell(msg ? [...msg.childNodes] : [doc?.querySelector('main h1')?.textContent || (r.status < 500 && text) || 'Nepovedlo se to, zkus to znovu.'], true);
-      if (r.redirected && to.search !== location.search) history.replaceState(null, '', to.pathname + to.search);
+      if (!moved && r.redirected && to.search !== location.search) history.replaceState(null, '', to.pathname + to.search);
       swap(doc, form);
       if (msg) tell([...msg.childNodes]);
     } catch {
       tell(['Odpověď nepřišla. Než to zkusíš znovu, obnov stránku a ověř, jestli se změna uložila.'], true);
     } finally {
-      sending = false;
+      finish();
       if (button) button.disabled = false;
       form.removeAttribute('aria-busy');
     }
@@ -165,7 +175,7 @@ export const LIVE_JS = `(() => {
     e.preventDefault();
     view(a.href, true);
   });
-  addEventListener('popstate', () => view(location.href, false));
+  addEventListener('popstate', () => { if (sending) moved = true; else view(location.href, false); });
   /** From passkey.js. */
   document.addEventListener('hub:refresh', (e) => { e.preventDefault(); view(location.href, false, e.detail); });
 
