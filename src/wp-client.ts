@@ -32,7 +32,7 @@ export class WpError extends Error {
 
 const HINTS: Record<string, string> = {
   rest_no_route: 'Plugin není nainstalovaný, nebo nemá zapnutou volbu „Also offer the tools as read-only REST routes“.',
-  audit_reader_disabled: 'Přístup je v pluginu vypnutý (Nástroje → Audit Reader → Enable access).',
+  audit_reader_disabled: 'Přístup je v pluginu vypnutý (Nástroje → PeekAudit, dřív Audit Reader → Enable access).',
   audit_reader_forbidden: 'Uživatel nemá roli audit_reader.',
   audit_reader_unauthenticated: 'WordPress nepřijal jméno a heslo aplikace.',
   incorrect_password: 'WordPress nepřijal heslo aplikace.',
@@ -70,7 +70,7 @@ async function readJson(res: Response): Promise<any> {
 }
 
 function checkEnvelope(body: any): Envelope {
-  if (!body || !Array.isArray(body.findings) || typeof body.truncated !== 'boolean' || !body.site) throw new WpError('Odpověď nemá formát pluginu WP Audit Reader.', 'bad_envelope');
+  if (!body || !Array.isArray(body.findings) || typeof body.truncated !== 'boolean' || !body.site) throw new WpError('Odpověď nemá formát pluginu PeekAudit.', 'bad_envelope');
   return body as Envelope;
 }
 
@@ -157,7 +157,7 @@ export async function startWpOauth(baseUrl: string, redirectUri: string, site: s
     signal: AbortSignal.timeout(OAUTH_TIMEOUT_MS),
   });
   const client = await readJson(reg);
-  if (client?.error === 'invalid_redirect_uri') throw new Error(`Plugin hub nezná. V Nástroje → Audit Reader přidej ${new URL(redirectUri).host} mezi další povolené aplikace pro OAuth. Když tam to pole není, aktualizuj plugin.`);
+  if (client?.error === 'invalid_redirect_uri') throw new Error(`Plugin hub nezná. V Nástroje → PeekAudit (dřív Audit Reader) přidej ${new URL(redirectUri).host} mezi další povolené aplikace pro OAuth. Když tam to pole není, aktualizuj plugin.`);
   if (client?.code === 'rest_disabled') throw new Error('Web blokuje REST API nepřihlášeným. Povol výjimku pro /wp-json/audit-reader/oauth/.');
   if (!reg.ok || typeof client?.client_id !== 'string') throw new Error(`Registrace v pluginu se nepovedla (HTTP ${reg.status}).`);
 

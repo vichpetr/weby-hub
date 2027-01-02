@@ -177,7 +177,7 @@ async function accountPage(c: C) {
       </form>
       <h2>Odhlášení</h2>
       <div class="card row">
-        <form method="post" action="/odhlasit">
+        <form method="post" action="/odhlasit" data-native="">
           <button>Odhlásit se</button>
         </form>
         <form method="post" action="/ucet/odhlasit-vse">
@@ -287,7 +287,7 @@ function access(user: User, sites: Site[]): string[] {
   return [...lines, ...(without.length ? [`Bez přístupu: ${without.join(', ')}`] : [])];
 }
 
-async function usersPage(c: C, error?: string) {
+async function usersPage(c: C, error?: string, done?: string) {
   const [users, sites] = await Promise.all([listUsers(c.env), allSites(c.env)]);
   return page(
     c,
@@ -299,6 +299,11 @@ async function usersPage(c: C, error?: string) {
       {error && (
         <div class="msg err" role="alert">
           {error}
+        </div>
+      )}
+      {done && (
+        <div class="msg" role="status">
+          {done}
         </div>
       )}
       <div class="card scroll">
@@ -372,13 +377,13 @@ account.post('/uzivatele', async (c) => {
       c.env.DB.prepare('INSERT INTO users (id, email, name, role, all_sites, created_at) VALUES (?, ?, ?, ?, ?, ?)').bind(id, u.email, u.name, u.role, u.all, iso(Date.now())),
       ...saveSites(c, id, u.sites),
     ]);
-    return c.redirect('/uzivatele', 303);
+    return await usersPage(c, undefined, 'Uživatel přidán.');
   } catch (e) {
     return usersPage(c, errorText(e));
   }
 });
 
-async function userPage(c: C, id: string, error?: string) {
+async function userPage(c: C, id: string, error?: string, done?: string) {
   const [user, sites, keys] = await Promise.all([findUser(c.env, 'id', id), allSites(c.env), listPasskeys(c.env, id)]);
   if (!user) return page(c, 'Nenalezeno', '/uzivatele', <h1>Tenhle uživatel tu není</h1>, 404);
   return page(
@@ -393,6 +398,11 @@ async function userPage(c: C, id: string, error?: string) {
       {error && (
         <div class="msg err" role="alert">
           {error}
+        </div>
+      )}
+      {done && (
+        <div class="msg" role="status">
+          {done}
         </div>
       )}
       {user.owner ? (
@@ -432,7 +442,7 @@ account.post('/uzivatele/:id', async (c) => {
     const user = await findUser(c.env, 'id', id);
     if (!user || user.owner) return userPage(c, id);
     await c.env.DB.batch([c.env.DB.prepare('UPDATE users SET name = ?, role = ?, all_sites = ? WHERE id = ?').bind(u.name, u.role, u.all, id), ...saveSites(c, id, u.sites)]);
-    return c.redirect('/uzivatele', 303);
+    return await userPage(c, id, undefined, 'Uloženo.');
   } catch (e) {
     return userPage(c, id, errorText(e));
   }

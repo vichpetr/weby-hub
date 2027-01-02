@@ -114,7 +114,7 @@ export const PASSKEY_JS = `(() => {
       const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(await post('/ucet/passkey/start'));
       const cred = await navigator.credentials.create({ publicKey });
       await post('/ucet/passkey', { name: new FormData(e.target).get('name'), response: cred.toJSON() });
-      location.reload();
+      if (document.dispatchEvent(new CustomEvent('hub:refresh', { cancelable: true, detail: e.target }))) location.reload();
     });
   });
 })();
